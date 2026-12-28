@@ -16,12 +16,12 @@ async function snapshotUntouched() {
     config.useCases.listAll().catch((e) => { if (isNotFound(e)) return []; throw e; }),
     config.workspace().catch(() => null),
   ]);
-  // Hash only identity+version+status of use cases and the workspace
-  // defaults surface; content itself is not printed or persisted.
+  // Content hashes over the full records (config content, no secrets);
+  // content itself is not printed or persisted, only hashes are.
   return {
-    useCasesHash: contentHash(useCases.map((u) => [u.id, u.version, u.status]).sort()),
+    useCasesContentHash: contentHash(useCases),
     useCaseCount: useCases.length,
-    workspaceHash: workspace ? contentHash(Object.keys(workspace).sort()) : null,
+    workspaceContentHash: workspace ? contentHash(workspace) : null,
   };
 }
 
@@ -54,7 +54,7 @@ const before = await snapshotUntouched();
 const mapping = await ensure("mappingProfiles", definitions.mappingProfile, "mapping-profile");
 const policy = await ensure("processingPolicies", definitions.processingPolicy, "processing-policy");
 const after = await snapshotUntouched();
-if (before.useCasesHash !== after.useCasesHash || before.workspaceHash !== after.workspaceHash) {
+if (before.useCasesContentHash !== after.useCasesContentHash || before.workspaceContentHash !== after.workspaceContentHash) {
   throw new Error("preflight violation: use-case bindings or org workspace changed during bootstrap — investigate before proceeding");
 }
 
@@ -62,7 +62,7 @@ const evidence = {
   at: new Date().toISOString(), baseUrl, sdkVersion,
   mappingProfile: { ...mapping, contentHash: contentHash(definitions.mappingProfile) },
   processingPolicy: { ...policy, contentHash: contentHash(definitions.processingPolicy) },
-  pinned: PINNED, untouched: { useCaseCount: before.useCaseCount, useCasesHash: before.useCasesHash },
+  pinned: PINNED, untouched: { useCaseCount: before.useCaseCount, useCasesContentHash: before.useCasesContentHash },
   note: "No org defaults or use-case bindings created/modified. Published versions immutable; cleanup archives only.",
 };
 atomicWriteJson(path.join(stateDir, "bootstrap-evidence.json"), evidence);

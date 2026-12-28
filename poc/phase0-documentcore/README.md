@@ -16,8 +16,9 @@ dependency on this directory and this directory has none on the site.
 - Staging `https://document-core-api-601209013010.asia-south1.run.app`,
   health v0.18.0, existing org `document-core-agent-staging`.
 - `pan` document type v1 published, fields
-  `panNumber/name/fatherName/dateOfBirth`. No mapping profiles, use cases,
-  policies or variants existed before this POC.
+  `panNumber/name/fatherName/dateOfBirth`. No published mapping profiles,
+  use cases, policies or variants existed before this POC (an archived
+  specimen profile predates it; read-only check 2026-12-27).
 - Worker stages: classification + information-identification (no mapping).
   Providers: external-ai-agent (worker-pull), google-docs OCR, deterministic
   extraction for bank-statement only — so the PAN route here is **AI
@@ -42,13 +43,16 @@ dependency on this directory and this directory has none on the site.
 
 ## Commands (exact)
 
-Secrets come from the environment only — never arguments, never printed.
-Locally, load them from the existing staging credentials file without
-echoing values:
+Secrets are never arguments and never printed. Either set
+`DOCUMENT_CORE_BASE_URL` + `DOCUMENT_CORE_ORG_ADMIN_API_KEY` +
+`DOCUMENT_CORE_CONSUMER_API_KEY` in the environment, or point
+`DOCUMENT_CORE_CREDENTIALS_FILE` at the existing staging credentials file
+(values are read inside the script process only — no shell eval, no secret
+string in any command):
 
 ```bash
 cd ~/workspace/axemytax/poc/phase0-documentcore
-eval "$(node -e 'const c=require(process.env.HOME+"/workspace/document-core-agent/credentials.json");console.log("export DOCUMENT_CORE_BASE_URL="+c.apiBaseUrl+" DOCUMENT_CORE_ORG_ADMIN_API_KEY="+c.orgAdminApiKey+" DOCUMENT_CORE_CONSUMER_API_KEY="+c.apiKey)')"
+export DOCUMENT_CORE_CREDENTIALS_FILE=$HOME/workspace/document-core-agent/credentials.json
 # optional: export DOCUMENT_CORE_SDK_PATH=$HOME/workspace/document-core/packages/sdk/dist/index.js
 # optional fresh fixture namespace after a cleaned-up run: export PHASE0_FIXTURE_SEED=phase0-002
 
@@ -65,19 +69,26 @@ as verbatim OCR substrings before completing:
 
 ```bash
 node ~/workspace/document-core-agent/poll.mjs status
-node ~/workspace/document-core-agent/poll.mjs claim --limit 1 > .local/claim.json
+(umask 077; node ~/workspace/document-core-agent/poll.mjs claim --limit 1 > .local/claim.json)  # claim carries fencing token: 0600
 # read packet.input.extractedText in .local/claim.json; author .local/result.json:
 # {fencingToken, inputFingerprint, contractVersion:"1", model:"<model used>",
 #  output:{contractVersion:"1", fields:{<path>:[{rawValue, confidence,
 #    evidence:{page:null, quote:"<exact OCR line>"}}]}}}
-node -e 'import("./lib/core.mjs").then(async (core)=>{const fs=await import("node:fs");const claim=JSON.parse(fs.readFileSync(".local/claim.json","utf8"))[0];const result=JSON.parse(fs.readFileSync(".local/result.json","utf8"));const v=core.validateIdentification(result.output, claim.packet.input.extractedText);console.log(v);process.exit(v.valid?0:1)})'
-node ~/workspace/document-core-agent/poll.mjs complete <taskId> --file .local/result.json
+node complete-identification.mjs --validate-only  # required fields + value-quote binding + specificity
+node complete-identification.mjs                  # validates again, then completes via poll.mjs; refuses on invalid evidence
 node resume-poc.mjs           # poll -> fetch result -> reconcile -> applied-marker
 node cleanup.mjs              # soft-delete document, archive config, report leftovers
 ```
 
 State, evidence and the claim/result files live in `.local/` (gitignored,
-state file mode 0600). Nothing in `.local/` is ever committed.
+state file mode 0600; claim/result chmod 0600 by the completion helper).
+Nothing in `.local/` is ever committed.
+
+Environment guard: every mutating script fails closed unless the base URL
+is the allowlisted staging URL, the SDK version is exactly 0.18.0, and the
+org id (when known) is `document-core-agent-staging`. A deliberate
+non-staging run requires `PHASE0_ALLOW_NON_STAGING=1` — reviewed, never
+routine.
 
 ## Crash points and resume behavior
 
@@ -93,7 +104,7 @@ state file mode 0600). Nothing in `.local/` is ever committed.
 | While awaiting-manual-review | runId | Resume stops and surfaces (exit 6); never polls through a human decision |
 | After result fetched, before applied-marker | runId | Re-fetch + reconcile; applied-run registry makes re-delivery a no-op |
 | After applied-marker | marker + reconciled application | Resume reports already-applied; duplicate delivery is a no-op |
-| Concurrent resumers | lock dir | Second resumer fails closed (exit 4); stale lock (>10 min, crashed holder) stolen once, loudly |
+| Concurrent resumers | lock dir + owner token | Second resumer fails closed (exit 4); holder heartbeats each poll; steal only after 30 min silence (>> clamped 15-min max wall clock); ex-holder release cannot remove the new owner's lock (token-checked) |
 
 Idempotency keys are deterministic:
 `hash(logical operation + fixture seed + application/partner/slot + content

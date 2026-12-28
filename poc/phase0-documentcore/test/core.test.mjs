@@ -13,7 +13,7 @@ import { sampleApplication } from "../lib/fixture.mjs";
 const output = { partner: { panNumber: "aaapz1234c", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", ...extra,
+  generation: 1, documentId: "doc-1", runId: "run-1", baseRevision: 5, sequence: 1, ...extra,
 });
 
 test("reconcile: empty populated, manual+confirmed preserved with conflicts, cleared not restored", () => {
@@ -46,7 +46,7 @@ test("reconcile: extracted-then-manual-edit, duplicate + new run both preserve m
   const first = reconcile(app, binding(app), output);
   first.application.partners[0].fields.name = { value: "Edited By Hand", source: "manual", revision: 9, provenance: null, tombstone: false };
   assert.equal(reconcile(first.application, binding(app), output).outcome, "duplicate");
-  const rerun = reconcile(first.application, binding(app, { runId: "run-2" }), output);
+  const rerun = reconcile(first.application, binding(app, { runId: "run-2", sequence: 2 }), output);
   assert.equal(rerun.application.partners[0].fields.name.value, "Edited By Hand");
   assert.ok(rerun.conflictsAdded.some((c) => c.field === "name" && c.kind === "manual-preserved"));
 });
@@ -144,7 +144,7 @@ test("synthetic PDF is byte-deterministic with a text layer", () => {
 
 test("evidence quotes must be verbatim OCR substrings", () => {
   const ocr = "Name\nSYNTHETIC TEST PARTNER\nPermanent Account Number\nAAAPZ1234C";
-  const good = { contractVersion: "1", fields: { panNumber: [{ rawValue: "AAAPZ1234C", confidence: 0.99, evidence: { page: null, quote: "AAAPZ1234C" } }] } };
+  const good = { contractVersion: "1", fields: { panNumber: [{ rawValue: "AAAPZ1234C", confidence: 0.99, evidence: { page: null, quote: "AAAPZ1234C" } }], name: [{ rawValue: "SYNTHETIC TEST PARTNER", confidence: 0.99, evidence: { page: null, quote: "SYNTHETIC TEST PARTNER" } }] } };
   assert.equal(validateIdentification(good, ocr).valid, true);
   const fabricated = { contractVersion: "1", fields: { panNumber: [{ rawValue: "AAAPZ1234C", confidence: 0.99, evidence: { page: null, quote: "PAN: AAAPZ1234C" } }] } };
   assert.equal(validateIdentification(fabricated, ocr).valid, false);

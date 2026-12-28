@@ -137,6 +137,20 @@ broadens the peer ranges with a React 18/MUI 5 CI leg, zero source
 changes, plus `sideEffects`/subpath exports and a `validateDOMNesting`
 fix. **Not done in Phase 0** and never via `--legacy-peer-deps` here
 (see `docs/REVIEW_LEARNINGS.md`).
+Probe summary (Phase 0 research, 2026-12-27; not re-run in this PR):
+
+| Probe | Result |
+|---|---|
+| document-core-react peer ranges | React 19 / MUI 9 declared |
+| 19/9-only API usage in source | none found |
+| Its own test suite on React 18.3 / MUI 5.14 | 57 tests pass |
+| Typecheck against 18.3/5.14 | clean |
+| webpack 5 bundle | succeeds |
+| Full CRA build + browser in this site | **unexercised** |
+| SDK `@studanshu/document-core-sdk@0.18.0` on GitHub Packages | 404 (unpublished) |
+| Local `.npmrc` token | 401 (stale) |
+| Local SDK dist version / staging health / document-core commit | 0.18.0 / 0.18.0 / `82d0754` (matched) |
+
 Usage split: the partner form itself should be a **custom form** in the
 site's MK*/data-driven conventions (field model is provisional and
 LLP-specific); reserve `document-core-react` for review/collections
@@ -229,11 +243,12 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    beyond that horizon; a retry after 24h resolves by externalRef/run
    lookup, still never by fresh key.
 
-Statuses handled explicitly: `queued`, `processing`, `awaiting-agent`
-(wait; agent operation is out-of-band), `mapping`,
-`awaiting-manual-review` (stop, surface, human decides — never poll
-through), `complete`, `failed`, `cancelled` (terminal; no fresh-key
-retry).
+Statuses handled explicitly: `uploaded`, `waiting`, `queued`,
+`processing`, `mapping` (poll, bounded, heartbeat-held lock, per-request
+timeout, deadline-capped Retry-After), `awaiting-agent` (wait; agent
+operation is out-of-band), `awaiting-manual-review` and `partial` (stop,
+surface, human decides — never poll through, never auto-apply),
+`complete`, `failed`, `cancelled` (terminal; no fresh-key retry).
 
 ## 7. Reconciliation contract
 
@@ -244,7 +259,7 @@ mappingProfileVersion` — never a raw PAN), and `tombstone` marks an
 explicit clear.
 
 Binding per result: `(applicationId, partnerId, slot, documentId, runId,
-generation, baseRevision)`. Rules (all POC-tested):
+generation, baseRevision, sequence)`. Rules (all POC-tested):
 
 - Empty field → populated from extraction (`source: extracted`,
   revision + 1, provenance recorded).
@@ -261,9 +276,19 @@ generation, baseRevision)`. Rules (all POC-tested):
 - Normalization before comparison/storage: PAN uppercased, spaces/
   hyphens stripped; DOB to ISO (`DD/MM/YYYY` accepted); names trimmed,
   whitespace collapsed, compared case-insensitively.
-- Extracted-sourced fields may be refreshed by a newer run;
-  manual/confirmed/cleared never are. Stale-run fencing is generation +
-  applied registry + submission state.
+- Extracted-sourced fields may be refreshed only by a run whose
+  `baseRevision` is at or above the field's current revision; a stale
+  run (field revision > baseRevision) is preserved-against with a
+  `stale-base-revision` conflict, never an overwrite. Manual/confirmed/
+  cleared are never refreshed. Run-sequence fencing quarantines a late
+  older run after a newer one applied. Together with generation fencing,
+  the applied registry, and submission state, no stale result can move a
+  field backwards. (Enforced + regression-tested in the POC after the
+  PR #7 adversarial review; the first POC version recorded baseRevision
+  without enforcing it.)
+- Invalid extracted shapes are unresolved, never stored: PAN must match
+  the 5-letter/4-digit/1-letter shape after normalization, DOB must be a
+  real calendar date, object/array values are rejected not coerced.
 
 ## 8. Security and privacy
 
@@ -284,7 +309,12 @@ generation, baseRevision)`. Rules (all POC-tested):
   **undecided** pending CA confirmation (§11); nothing in Phase 0
   collects them.
 
-## 9. Costs (estimates, exclusions labeled)
+## 9. Costs (unsourced estimates — verify in Phase 1, exclusions labeled)
+
+These figures are order-of-magnitude estimates from Phase 0 research
+(2026-12-27), not sourced pricing: no vendor price page was captured and
+no bill was observed. Phase 1 acceptance includes observing idle cost on
+the staging backend before any figure here is quoted as fact.
 
 - Idle: ~$0.50–2/month for staging + production scale-to-zero
   (Cloud Run + Firestore + Tasks), **excluding** AI, queue-heavy usage,
@@ -329,7 +359,7 @@ exact commands and crash-point table):
   DocumentCore retention. Worker queue empty; staging health v0.18.0.
 - Versions matched: SDK 0.18.0 (local dist), document-core commit
   `82d0754`, staging API 0.18.0.
-- Offline tests: 13/13 (`node --test poc/phase0-documentcore/test/*.test.mjs`),
+- Offline tests: 28/28 after adversarial-review fixes (13 original + 15 regression probes in `test/review-fixes.test.mjs`; the staging run above predates those fixes and was not re-run — fixes are offline-verified, staging config already archived),
   no network/credentials.
 
 Unexercised: Firestore state/transactions, browser-close resume,

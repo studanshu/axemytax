@@ -10,14 +10,25 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { atomicWriteJson, CONFIG_IDS, FIXTURE_LINES, idempotencyKey, PINNED, readJson, sha256, syntheticPdf } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, FIXTURE_LINES, idempotencyKey, PINNED, readJson, sha256, syntheticPdf } from "./lib/core.mjs";
+import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, seed, stateDir, stateFile } from "./lib/env.mjs";
 
+const lock = acquireLock(path.join(stateDir, "run.lock"));
+if (!lock.acquired) { console.error("phase0: another starter holds the lock; exiting"); process.exit(4); }
+process.on("exit", () => lock.release());
 const existing = readJson(stateFile);
 if (existing?.intent && existing.intent.seed === seed && existing.receipts?.runId) {
   console.log(JSON.stringify({ action: "already-started", runId: existing.receipts.runId, documentId: existing.receipts.documentId, note: "run resume-poc.mjs; never re-start under a fresh key" }, null, 2));
   process.exit(0);
+}
+if (existing?.intent && (existing.receipts?.documentId || existing.receipts?.runId)) {
+  // Never overwrite an intent that has receipts: archive it first so the
+  // prior run's evidence and recovery path survive a new fixture seed.
+  const archived = path.join(stateDir, `state.archived-${existing.intent.seed}-${Date.now()}.json`);
+  renameSync(stateFile, archived);
+  console.error(`phase0: archived prior state with receipts to ${archived}`);
 }
 
 const application = sampleApplication(seed);
@@ -26,7 +37,8 @@ const pdf = syntheticPdf(FIXTURE_LINES);
 const contentSha256 = sha256(pdf);
 const binding = {
   applicationId: application.applicationId, partnerId: partner.partnerId, slot: SLOT,
-  generation: partner.generation, baseRevision: Math.max(...Object.values(partner.fields).map((f) => f.revision)),
+  generation: partner.generation, sequence: 1,
+  baseRevision: Math.max(...Object.values(partner.fields).map((f) => f.revision)),
 };
 const keys = {
   upload: idempotencyKey({ operation: "upload", seed, ...binding, contentSha256 }),

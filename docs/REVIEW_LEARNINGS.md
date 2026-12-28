@@ -22,11 +22,35 @@ covers; the pre-PR gate requires regression coverage for prior findings.
   centralized enforcement introduced}
 - **Regression test:** {test name/path reproducing the real sequence}
 
-## Entries
-
 Seeded 2026-12-27 with Phase 0 findings only. No earlier history is
 claimed — this repo had no learnings file before Phase 0, and inventing
 one would be fabrication.
+
+## Entries
+
+### 2026-12-27 — Adversarial review NOT READY: 4 P1s in POC durability claims (Phase 0, PR #7)
+- **Finding:** (1) Lock steal after 10 min with unconditional release let a
+  stolen-from holder delete the new owner's lock, admitting a third
+  resumer. (2) Evidence validator accepted `{}`/missing fields and quotes
+  unbound to values (generic label vouching for any value), and was only a
+  README snippet. (3) No environment-confusion guard: mutating scripts
+  would run against any base URL/org/SDK version. (4) `baseRevision` was
+  recorded but never enforced; a stale run could overwrite a newer
+  extracted value, and late older runs were unfenced.
+- **Category:** concurrency | contract | negative testing | idempotency
+- **Root cause:** POC-scope claims written at production strength;
+  mechanisms present (lock, validator, binding) without the fencing/
+  binding/enforcement half that makes them guarantees.
+- **Pattern audit:** all POC scripts audited — resume/run/cleanup locks,
+  completion path, every mutating entry point behind the env guard,
+  reconcile input validation, poll bounds, outcome-unknown pagination,
+  bootstrap hash labeling, gitignore coverage, credential loading
+  (eval removed). P2s fixed in the same change.
+- **Prevention:** invariants updated with exact enforcement points;
+  gate claims in the PR body downgraded to what probes prove.
+- **Regression test:** `poc/phase0-documentcore/test/review-fixes.test.mjs`
+  (P1-1..P1-4 sequences + P2 probes), 28/28 POC tests.
+
 
 ### 2026-12-27 — `process.exit()` inside `try` leaked the resume lock (Phase 0 POC)
 - **Finding:** `resume-poc.mjs` exited 3 (awaiting-agent) via

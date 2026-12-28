@@ -4,9 +4,12 @@
 // (published versions are immutable and remain archived — never claim
 // deleted/cleaned up). Reports leftovers.
 import path from "node:path";
-import { atomicWriteJson, CONFIG_IDS, readJson } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, readJson } from "./lib/core.mjs";
 import { clients, isNotFound, stateDir, stateFile } from "./lib/env.mjs";
 
+const lock = acquireLock(path.join(stateDir, "resume.lock"));
+if (!lock.acquired) { console.error("phase0: resume/cleanup lock held; exiting"); process.exit(4); }
+process.on("exit", () => lock.release());
 const state = readJson(stateFile);
 const { config, consumer } = await clients();
 const report = { at: new Date().toISOString(), document: null, config: [], leftovers: [] };
@@ -33,3 +36,9 @@ for (const [kind, id] of [["processingPolicies", CONFIG_IDS.processingPolicyId],
 report.leftovers.push("published config versions remain archived (immutable), document soft-deleted only, run/extraction/mapping records remain per DocumentCore retention");
 atomicWriteJson(path.join(stateDir, "cleanup-evidence.json"), report);
 console.log(JSON.stringify(report, null, 2));
+// Non-zero exit when anything may remain, so automation cannot read
+// partial cleanup as success. (Archived/soft-deleted leftovers listed in
+// report.leftovers are expected semantics, not failures; failures are the
+// per-item errors above.)
+const failures = [report.document?.error, ...report.config.filter((c) => c.error)].filter(Boolean);
+if (failures.length) { console.error(`phase0: cleanup incomplete: ${failures.join("; ")}`); process.exitCode = 1; }

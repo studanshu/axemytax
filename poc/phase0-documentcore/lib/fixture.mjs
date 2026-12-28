@@ -17,6 +17,7 @@ export function sampleApplication(seed = "phase0-001") {
       partnerId: `axemytax-phase0-partner-${seed}`,
       generation: 1,
       removed: false,
+      lastAppliedSequence: 0,
       fields: {
         panNumber: field(null, "empty", 0),
         name: field("Synthetic Partner (typed by hand)", "manual", 3),

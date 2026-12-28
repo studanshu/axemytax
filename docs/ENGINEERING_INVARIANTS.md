@@ -51,10 +51,24 @@ marked, until the backend repo exists and proves them.
   Enforced: `lib/core.mjs:reconcile`. Verified: 13 offline tests +
   staging reconcile (populated / manual-preserved-conflict /
   confirmed-preserved-conflict / preserved-cleared / duplicate).
-- Identification evidence quotes are verbatim substrings of packet OCR
-  text, validated before completion. Enforced:
-  `lib/core.mjs:validateIdentification`. Verified: unit tests + staging
-  manual poll (validation passed before `complete`).
+- Identification evidence is bound to its value: required fields present,
+  every quote a verbatim OCR substring containing the rawValue (exact or
+  normalized), minimum specificity. Enforced in the completion path
+  itself (`complete-identification.mjs` refuses to complete on invalid
+  evidence), not only documented. Verified: P1-2 regression probes +
+  staging manual poll.
+- Environment-confusion guard: mutating POC scripts fail closed unless
+  base URL = allowlisted staging, SDK = 0.18.0, org (when known) =
+  staging org; explicit `PHASE0_ALLOW_NON_STAGING=1` override only.
+  Enforced: `lib/env.mjs:clients` + `lib/core.mjs:assertStagingEnvironment`.
+  Verified: P1-3 guard tests.
+- Lock ownership is token-checked with heartbeat; steal requires 30 min
+  silence (>> clamped 15-min resumer wall clock); an ex-holder's release
+  cannot remove the new owner's lock. Enforced: `lib/core.mjs:acquireLock`.
+  Verified: P1-1 regression sequence.
+- Reconciliation enforces baseRevision (stale run cannot overwrite a
+  newer extracted value) and run-sequence fencing (late older run
+  quarantined). Verified: P1-4 regression tests.
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

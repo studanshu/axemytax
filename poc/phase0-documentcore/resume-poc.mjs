@@ -7,12 +7,12 @@
 // poll loop (identification authored by an interactive agent acting as
 // external AI worker from packet OCR text; unattended production agent
 // operation undecided/unproven). awaiting-manual-review -> stop and surface.
-import { atomicWriteJson, acquireLock, decideResume, readJson, reconcile } from "./lib/core.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, decideResume, readJson, reconcile } from "./lib/core.mjs";
 import { clients, stateDir, stateFile } from "./lib/env.mjs";
 import path from "node:path";
 
-const MAX_ITERATIONS = Number(process.env.PHASE0_MAX_POLLS ?? 30);
-const MAX_WALL_MS = Number(process.env.PHASE0_MAX_WALL_MS ?? 5 * 60 * 1000);
+const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
+const MAX_WALL_MS = boundedInt(process.env.PHASE0_MAX_WALL_MS, { fallback: 5 * 60 * 1000, min: 10_000, max: 15 * 60 * 1000, name: "PHASE0_MAX_WALL_MS" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class Exit extends Error { constructor(code){ super(`exit ${code}`); this.code=code; } }
@@ -28,16 +28,22 @@ try {
   let delayMs = 2000;
 
   for (let iteration = 0; iteration <= MAX_ITERATIONS; iteration += 1) {
+    lock.heartbeat();
     let status = state.receipts?.lastStatus ?? null;
     if (state.receipts?.runId && !state.appliedMarker) {
       try {
-        const envelope = await consumer.fullProcessing.status(state.receipts.runId);
+        const envelope = await consumer.fullProcessing.status(state.receipts.runId, { timeoutMs: 30_000 });
         status = envelope.status;
         state.receipts.lastStatus = status;
         atomicWriteJson(stateFile, state);
       } catch (error) {
-        const retryAfter = Number(error?.headers?.["retry-after"] ?? error?.retryAfterSeconds ?? 0);
-        if (error?.status === 429 || retryAfter > 0) { await sleep(Math.max(retryAfter * 1000, delayMs)); continue; }
+        const retryAfterMs = Number(error?.retryAfterMs ?? (error?.headers?.["retry-after"] ? Number(error.headers["retry-after"]) * 1000 : 0));
+        if (error?.status === 429 || retryAfterMs > 0) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) { console.error("phase0: wall-clock bound reached during 429 backoff; state persisted, resume later"); throw new Exit(9); }
+          await sleep(Math.min(Math.max(retryAfterMs, delayMs), 60_000, remaining));
+          continue;
+        }
         throw error;
       }
     }
@@ -47,8 +53,10 @@ try {
     if (decision.action === "already-applied") { console.log("phase0: result already applied (applied-marker present); duplicate delivery is a no-op"); break; }
     if (decision.action === "outcome-unknown-upload") {
       // Lookup by externalRef, never re-upload under a fresh key.
-      const page = await consumer.documents.list({ limit: 50 });
-      const found = (page.items ?? []).find((d) => d.externalRef?.id === state.intent.externalRef.id);
+      let found = null;
+      for await (const doc of consumer.documents.iterate({ limit: 50 }, { timeoutMs: 30_000 })) {
+        if (doc.externalRef?.type === state.intent.externalRef.type && doc.externalRef?.id === state.intent.externalRef.id) { found = doc; break; }
+      }
       if (!found) { console.error("phase0: outcome-unknown upload not found by externalRef; stop for manual reconciliation (do NOT mint a fresh key)"); throw new Exit(5); }
       state.receipts.documentId = found.id; atomicWriteJson(stateFile, state); continue;
     }
@@ -69,16 +77,16 @@ try {
         "  node ~/workspace/document-core-agent/poll.mjs status",
         "  node ~/workspace/document-core-agent/poll.mjs claim --limit 1 > .local/claim.json",
         "  Author identification ONLY from packet.input.extractedText (not fixture memory);",
-        "  validate evidence quotes as verbatim OCR substrings (lib/core.mjs validateIdentification);",
-        "  node ~/workspace/document-core-agent/poll.mjs complete <taskId> --file .local/result.json",
+        "  node complete-identification.mjs   # validates evidence binding, then completes via poll.mjs",
         "Then re-run: node resume-poc.mjs",
       ].join("\n"));
       throw new Exit(3);
     }
     if (decision.action === "stop-manual-review") { console.error("phase0: awaiting-manual-review — stopping and surfacing; a human decision is required, do not poll through it"); throw new Exit(6); }
+    if (decision.action === "stop-partial") { console.error("phase0: partial result — stopping and surfacing for human review; never auto-applied"); throw new Exit(10); }
     if (decision.action === "stop-terminal") { console.error(`phase0: run terminal (${status}); no retry under a fresh key`); throw new Exit(7); }
     if (decision.action === "fetch-result-reconcile") {
-      const result = await consumer.fullProcessing.result(state.receipts.runId);
+      const result = await consumer.fullProcessing.result(state.receipts.runId, { timeoutMs: 30_000 });
       const mappingOutput = result.mappingResult?.output ?? null;
       if (!mappingOutput) { console.error("phase0: complete but no mappingResult.output; surfacing envelope keys:", Object.keys(result)); throw new Exit(8); }
       const binding = { ...state.intent.binding, documentId: state.receipts.documentId, runId: state.receipts.runId };

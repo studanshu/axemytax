@@ -39,3 +39,10 @@ commit.sh
 # Phase 0 POC local state/output (never commit)
 poc/phase0-documentcore/.local/
 poc/phase0-documentcore/*.pdf
+poc/**/state.json
+poc/**/state.archived-*.json
+poc/**/claim.json
+poc/**/result.json
+poc/**/*.pdf
+poc/**/.env
+poc/**/.env.*
