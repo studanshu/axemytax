@@ -142,11 +142,12 @@ test("R12 minor prose tightened, stack judged, axios/problem/headers conscious",
     { status: 404, message: "Request failed with status code 403" },
     { status: 404, message: "upstream returned 500 for this" },
   ]) assert.equal(isNotFound(error), false, JSON.stringify(error));
-  // Conscious accept, disclosed: generic prose under a prose key
-  // beside an exact 404 proof is human text, not a carrier; a
-  // prose mention of 404 itself coheres with the proof.
+  // Round 13 tightened this conscious accept away: prose must be
+  // absence-shaped, so generic prose beside an exact 404 proof is
+  // thrown, never absence (disclosed legit break); a prose
+  // mention of 404 in the status-phrase shape still coheres.
   assert.equal(isNotFound({ status: 404, code: "not_found",
-    message: "something went wrong" }), true);
+    message: "something went wrong" }), false);
   assert.equal(isNotFound({ status: 404, code: "not_found",
     message: "Request failed with status code 404" }), true);
 
@@ -196,9 +197,11 @@ test("R12 minor prose tightened, stack judged, axios/problem/headers conscious",
 
 // ---------- Minor: total entries bounded ----------
 test("R12 minor scalar entries bounded whole-graph", () => {
-  // Moderate graphs still pass.
-  const moderate = { status: 404, code: "not_found", meta: {} };
-  for (let i = 0; i < 100; i += 1) moderate.meta[`k${i}`] = "not_found";
+  // Moderate graphs still pass. (Round 13: bounds fixtures use
+  // allowlisted shapes — arbitrary k* keys are now default-denied
+  // unknown carriers, not benign filler.)
+  const moderate = { status: 404, code: "not_found",
+    errors: Array.from({ length: 100 }, () => ({ code: "not_found" })) };
   assert.equal(isNotFound(moderate), true);
   // 200k scalar properties / Map entries / Set entries / array
   // elements exceed the total-entries bound and fail closed,
@@ -215,10 +218,8 @@ test("R12 minor scalar entries bounded whole-graph", () => {
   assert.equal(isNotFound({ status: 404,
     errors: Array(200_000).fill("not_found") }), false);
   // The bound is total across the graph, not per container.
-  const spread = { status: 404, a: {}, b: {}, c: {}, d: {}, e: {}, f: {} };
-  for (const key of ["a", "b", "c", "d", "e", "f"]) {
-    for (let i = 0; i < 100; i += 1) spread[key][`k${i}`] = "not_found";
-  }
+  const spread = { status: 404,
+    errors: Array.from({ length: 300 }, () => ({ code: "not_found" })) };
   assert.equal(isNotFound(spread), false);
   // Oversized scalar text is bounded too.
   assert.equal(isNotFound({ status: 404,

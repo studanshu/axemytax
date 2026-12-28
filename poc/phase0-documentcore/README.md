@@ -365,6 +365,35 @@ prototypes stay out — values of those types fail closed as
 non-plain/exotic carriers). Regression suite
 `test/review-round12.test.mjs` (5 tests, 0/5 on bbb5d74 before the
 fix; full POC 204/204, site 20/20, build green).
+Round 13 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): `isNotFound` key/prose
+judging is default-deny, not denylist — keys are an exact allowlist
+of shape-probed legit carriers and an unknown key vetoes whatever
+value it carries (boolean/null/absence string/container; synonym
+keys like `wrongOrg`/`notAuthorized`/`suspended`/`accountClosed`
+included, object/array-extra/Map alike), and prose must be
+absence-shaped (word allowlist + absence marker or the status-404
+phrase shape; synonym prose and generic prose veto — the round-12
+generic-prose conscious accept is tightened away). Polarity keys
+carry exactly one absence-consistent boolean (`notFound`/
+`isNotFound: true` legit, null/string/container vetoes);
+`AggregateError` is a legit shape with judged `errors`; stack
+frame lines are vocabulary-scanned (token combos, `node:internal`
+stripped), non-frame lines absence-shaped, and only the genuine
+V8 Error stack accessor is ever read (plain/custom getters never
+invoked); Proxy nodes (revoked included) veto in `isNotFound` and
+the core carrier judges; `AggregateError.prototype` pollution
+fails closed (other exotic prototypes disclosed out of set, their
+values fail closed as exotic carriers). Bounds scope: enumerable
+overflow bails during iteration and Map/Set/array sizes pre-check,
+but materializing a huge object's own non-enumerable/symbol names
+remains runtime O(n); judging stops at 512 entries. Disclosed
+legit breaks, fail-closed until shape-probed and allowlisted with
+a rule: unknown carriers (`note`/`hint`/`documentId`/`createdAt`/
+server header), subclass error names, generic prose. Regression
+suite `test/review-round13.test.mjs` (6 tests, 0/6 on 1ce39d5
+before the fix; full POC 210/210, site 20/20, build green).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

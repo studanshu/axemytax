@@ -847,3 +847,59 @@ one would be fabrication.
   only: no DocumentCore/staging contact after the 429 hard stop;
   staging seed phase0-007 completion remains unverified (gate 10
   partial).
+
+## 2026-12-28 — Round 13 re-review of 1ce39d5 (NOT READY, no P1; POC 204)
+
+- **Finding:** P2-1 `isNotFound` key/prose denylist synonyms:
+  `wrongOrg`/`notAuthorized`/`restricted`/`suspended`/`blocked`/
+  `locked`/`notOwner`/`authFailed`/`subscriptionLapsed`/
+  `accountClosed`/`unpaid`/`overdue`/`disabled`/`inactive` keys
+  carrying true/null and prose "not authorized" / "wrong org" /
+  "access restricted" / "account suspended" / "no access" /
+  "belongs to someone else" read as plain absence. Minors: stack
+  frame-line laundering ("at tenant mismatch (...)"), plain-object
+  stack getter invoked (mutation), Proxy ownKeys hiding a carrier,
+  polarity null (`found`/`success`/`exists: null`), legitimate
+  `notFound`/`isNotFound: true` and `AggregateError` breaking
+  undisclosed, bounds-enumeration scope, exotic-prototype scope.
+- **Category:** authorization/tenancy | contract | negative testing
+- **Root cause:** rounds 11–12 judged values and key names against
+  foreign-vocabulary lists, so any synonym the list had not named
+  agreed by omission — the same enumeration lag as rounds 6–10,
+  one level up (keys/prose instead of values/spellings). The
+  round-12 generic-prose conscious accept made prose a carrier
+  with no vocabulary at all. Stack judging skipped frame lines
+  and invoked accessors by key name; enumeration trusted
+  `ownKeys`, which a Proxy controls; polarity was judged only on
+  the contradicting boolean, leaving null/string unknown.
+- **Pattern audit:** every key-bearing surface in the error graph
+  (object/array-extra/Map keys, nested containers, headers) now
+  shares one exact allowlist; every prose surface (message/
+  detail/details/title/statusText, stack non-frame lines) shares
+  absence-shaped judging; key-class vocabularies judge before the
+  exact-absence shortcut (absence string under polarity/status/
+  name/timestamp/method keys no longer launders); Proxy veto
+  audited into the core carrier judges (`carrierKeyErrors`/
+  `deepCarrierErrors`, revoked included, checked before any
+  trap-invoking enumeration); stack accessor identity audited
+  (genuine V8 getter only); prototype-pollution set extended to
+  `AggregateError.prototype` with the remaining exotic scope
+  disclosed in code/invariants/README.
+- **Prevention:** default-deny allowlists replace denylists
+  wherever the legit vocabulary is enumerable — an unknown key
+  vetoes whatever it carries and prose must be absence-shaped by
+  construction; a conscious accept for unjudged text is a carrier
+  in disguise and gets tightened, with the legit break disclosed
+  (generic prose, unknown carriers, subclass error names fail
+  closed until shape-probed). Judging never invokes judged code
+  (custom getters, Proxy traps) except the genuine V8 stack
+  accessor whose materialization is the judged evidence.
+- **Regression test:** `poc/phase0-documentcore/test/review-round13.test.mjs`
+  (6 tests importing only exports that existed on 1ce39d5; 0/6
+  before the fix). No assertion weakened; round-12 fixtures that
+  encoded the tightened shapes (generic-prose accept, arbitrary
+  `k*` bounds filler) were strengthened to the new contract. Full
+  POC 210/210, site 20/20, `CI=false npm run build` green after.
+  Round 13 was offline/fake only: no DocumentCore/staging contact
+  after the 429 hard stop; staging seed phase0-007 completion
+  remains unverified (gate 10 partial).

@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { types } from "node:util";
 
 export const CONFIG_IDS = {
   mappingProfileId: "axemytax-phase0-pan-to-partner",
@@ -126,9 +127,13 @@ export function parseServerStamp(value) {
  * by every judged string value. Round 12 minor: Function/Promise/
  * Date/RegExp prototypes join the set (values of those types can
  * ride in a judged graph, and pollution there was out of scope);
- * other exotic prototypes (WeakMap/ArrayBuffer/typed arrays) stay
- * out of the set — values of those types fail closed as non-plain/
- * exotic carriers in the judges. The standard own members are
+ * round 13 adds AggregateError.prototype (a legit error shape).
+ * Other exotic prototypes (WeakMap/WeakSet/ArrayBuffer/DataView/
+ * typed arrays/Intl and kin) stay out of the set — disclosed
+ * scope: values of those types fail closed as non-plain/exotic
+ * carriers in the judges, and pollution there cannot ride a
+ * judged plain/Error/Map/Set graph except through a value of that
+ * exotic type, which already vetoes. The standard own members are
  * hardcoded (capturing them at load would bless pollution that
  * predates import); anything else on those prototypes makes every
  * judged record unjudgeable until removed. Scoped: a future runtime
@@ -148,6 +153,7 @@ const STANDARD_PROTOTYPE_MEMBERS = new Map([
     "toSpliced", "with", "toLocaleString", "toString",
     Symbol.iterator, Symbol.unscopables])],
   [Error.prototype, new Set(["constructor", "name", "message", "toString"])],
+  [AggregateError.prototype, new Set(["constructor", "name", "message"])],
   [Map.prototype, new Set(["constructor", "get", "set", "has", "delete",
     "clear", "entries", "forEach", "keys", "size", "values",
     Symbol.toStringTag, Symbol.iterator])],
@@ -210,6 +216,15 @@ export function prototypePollutionErrors(label) {
   return errors;
 }
 export function carrierKeyErrors(record, label, allowed) {
+  // A Proxy can hide carriers behind ownKeys/getPrototypeOf traps
+  // (round 13 minor, same pattern as isNotFound): unjudgeable,
+  // and its traps are never invoked by the enumeration below.
+  // Checked before isPlainObject: Array.isArray on a revoked
+  // Proxy throws instead of judging.
+  if (record && typeof record === "object" && types.isProxy(record)) {
+    return [...prototypePollutionErrors(label),
+      `${label} is a Proxy (unjudgeable identity)`];
+  }
   if (!isPlainObject(record)) return [`${label} must be an object`];
   const errors = [...prototypePollutionErrors(label)];
   const proto = Object.getPrototypeOf(record);
@@ -275,6 +290,9 @@ export function deepCarrierErrors(value, label, { flagUndefined = false } = {},
     return [`${label} is explicitly undefined (corrupt carrier)`];
   }
   if (!value || typeof value !== "object") return [];
+  if (types.isProxy(value)) {
+    return [`${label} is a Proxy (unjudgeable identity)`];
+  }
   if (depth > 12) return [`${label} nested beyond the judging bound (unjudgeable identity)`];
   if (ancestors.has(value)) return [`${label} is circular (unjudgeable identity)`];
   const errors = [...(depth === 0 ? prototypePollutionErrors(label) : []),

@@ -414,6 +414,47 @@ marked, until the backend repo exists and proves them.
   the 429 hard stop; staging seed phase0-007 completion remains
   UNVERIFIED (gate item 10 partial).
 
+  Round 13: `isNotFound` key/prose judging is default-deny, not
+  denylist — keys are an exact allowlist of shape-probed legit
+  carriers (status/code spellings, prose, containers, content-
+  type, exact id/timestamp keys, polarity keys) and an unknown key
+  vetoes whatever value it carries (boolean/null/absence string/
+  container; object, array-extra and Map keys alike), closing the
+  synonym-key class (`wrongOrg`/`notAuthorized`/`restricted`/
+  `suspended`/`blocked`/`locked`/`notOwner`/`authFailed`/
+  `subscriptionLapsed`/`accountClosed`/`unpaid`/`overdue`/
+  `disabled`/`inactive`: true/null). Prose must be absence-shaped
+  (word allowlist + absence marker or the status-404 phrase
+  shape); synonym prose ("not authorized", "wrong org", "access
+  restricted", "account suspended", "no access", "belongs to
+  someone else") and generic prose ("something went wrong", the
+  round-12 conscious accept, now tightened away) veto. Polarity
+  keys carry exactly one absence-consistent boolean (null/string/
+  container vetoes; `notFound`/`isNotFound: true` is legit and
+  passes, as is a real `AggregateError` with judged `errors`).
+  Stack frame lines are vocabulary-scanned (token combos,
+  `node:internal` stripped; legit `consumerOrgId` frames pass),
+  non-frame lines absence-shaped, and a stack accessor is read
+  only when it is the genuine V8 Error stack accessor — plain/
+  custom getters are never invoked. Proxy nodes (revoked
+  included) veto in `isNotFound` and the core carrier judges.
+  `AggregateError.prototype` joins the pollution set; other
+  exotic prototypes (WeakMap/ArrayBuffer/typed arrays/Intl) stay
+  out, disclosed — their values fail closed as exotic carriers.
+  Bounds scope disclosed: enumerable overflow bails during
+  iteration and Map/Set/array sizes pre-check, but materializing
+  a huge object's own non-enumerable/symbol names remains runtime
+  O(n) (no bounded own-name API); judging stops at 512 entries.
+  Disclosed legit breaks, fail-closed until shape-probed and
+  allowlisted with a rule: unknown carriers (`note`/`hint`/
+  `documentId`/`createdAt`/server header), subclass error names,
+  generic prose. Verified: `test/review-round13.test.mjs` (6
+  tests, 0/6 on 1ce39d5) + full POC 210/210, site 20/20, build
+  green. Round 13 was offline/fake only — no DocumentCore/
+  staging contact after the 429 hard stop; staging seed
+  phase0-007 completion remains UNVERIFIED (gate item 10
+  partial).
+
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
 These bind the separate backend repo when it is built; nothing in this
