@@ -352,6 +352,37 @@ marked, until the backend repo exists and proves them.
   staging seed phase0-007 completion remains UNVERIFIED (gate item
   10 partial).
 
+  Round 11: `isNotFound` judges values, not foreign tokens — an
+  unknown code-shaped string (single token, slash/at forms included)
+  or any number other than a status-carrier 404 vetoes absence
+  wherever it appears (hint/items/Map/Set included); absence strings
+  are exact (substring/prefix/suffix forms veto); functions/bigints/
+  symbols/explicit undefined/array holes are invalid carriers;
+  scalar carriers carry scalars and strict containers carry
+  containers; an aliased node is rejudged under each key context
+  (only a true cycle on the visiting stack is not re-entered);
+  status proof comes only from a status carrier carrying numeric
+  404 or the exact string `"404"` (404 under code/type/hint/items
+  vetoes, never proves). Narrow key-scoped vocabularies (id,
+  content-type, timestamp, method, URL, error name, prose message/
+  detail with foreign-token veto) are the only non-absence values
+  judged benign; an unprobed single-token value (server header,
+  level, version/retry number, problem-type URI) fails closed
+  scoped until shape-probed. Mapping-input `extractionIds` must be
+  exactly `[bound extraction id]` and every singular `extractionId`
+  exactly that id, bound to the extraction record (sibling record
+  id threaded to eff surfaces), never to list membership; a list/
+  singular with no bound record is unbound (receipts-eff nested
+  mapping input likewise, unprobed shape). Primitive-prototype
+  pollution (String/Number/Boolean/BigInt/Symbol) fails judges and
+  `isNotFound` closed; explicit undefined anywhere in the deep
+  carrier walk (element, property, top level) is corrupt. Verified:
+  `test/review-round11.test.mjs` (4 tests, 0/4 on 960d9a4) + full
+  POC 199/199, site 20/20, build green. Round 11 was offline/fake
+  only — no DocumentCore/staging contact after the 429 hard stop;
+  staging seed phase0-007 completion remains UNVERIFIED (gate item
+  10 partial).
+
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
 These bind the separate backend repo when it is built; nothing in this

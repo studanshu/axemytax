@@ -807,6 +807,19 @@ allowlists with register timestamp coherence, validation reference
 kind/id binding, and prototype-pollution carriers failing closed
 (`test/review-round10.test.mjs`, 12 tests, 0/12 on `10be2e1`; full
 POC 195/195, site 20/20, build green).
+Round 11 addressed the re-review of `960d9a4` offline/fake only (no
+DocumentCore/staging contact after the 429 hard stop, staging seed
+`phase0-007` completion still unverified, gate item 10 partial):
+`isNotFound` value judging completed — unknown code-shaped strings/
+numbers anywhere veto absence, exact not-found only, functions/
+undefined/holes invalid, aliasing rejudged per key, status proof
+only from status carriers (numeric or exact-string 404), unprobed
+single-token values failing closed scoped; mapping-input
+`extractionIds` exactly the bound extraction and `extractionId`
+bound to the extraction record, never list membership/self-
+corroboration; primitive-prototype pollution and deep explicit
+undefined failing closed (`test/review-round11.test.mjs`, 4 tests,
+0/4 on `960d9a4`; full POC 199/199, site 20/20, build green).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

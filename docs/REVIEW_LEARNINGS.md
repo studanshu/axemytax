@@ -730,3 +730,62 @@ one would be fabrication.
   only: no DocumentCore/staging contact after the 429 hard stop;
   staging seed phase0-007 completion remains unverified (gate 10
   partial).
+
+## 2026-12-28 — Round 11 re-review of 960d9a4 (NOT READY, no P1; POC 195, site 20 named pass)
+
+- **Finding:** P2-1 `isNotFound` token enumeration: hint
+  quota/gone/something_else, http/meta numeric 403, function code,
+  substring `not_found_gone`/prefix forms, slash/at exemption,
+  items/Map/Set quota, aliasing (shared seen-set skips the second
+  occurrence's carrier context), and code/type 404 counting as
+  status proof all read as plain absence. P2-2 mapping input
+  `extractionIds` extras (ext-OTHER beside ext-1) valid; envelope
+  `extractionId` other self-corroborates via list membership.
+  Minor: String.prototype pollution unjudged; `deepCarrierErrors`
+  `[undefined]` returned `[]`; status `"404"` string carried no
+  proof.
+- **Category:** authorization/tenancy | contract | negative testing
+- **Root cause:** round-10 value judging still keyed benignity to
+  carrier-shaped keys and a foreign-token list, so unknown values
+  under non-carrier keys (or in items/Map/Set) agreed by omission;
+  a global seen-set judged a node once instead of per key context;
+  any carrier-shaped 404 counted as status proof. Extraction
+  binding used list membership (`includes`/bound-set) instead of
+  exact equality with the extraction record, so extras rode along
+  and the list corroborated itself. Prototype-pollution coverage
+  stopped at container prototypes; explicit undefined was only
+  corrupt under a caller flag.
+- **Pattern audit:** `isNotFound` rewritten to judge values whole-
+  graph (unknown code-shaped strings/numbers anywhere veto, exact
+  absence, functions/bigints/symbols/undefined/holes invalid,
+  scalar-carrier vs strict-container shapes, Map/Set extra
+  properties, aliasing rejudged per key with cycle-only visiting
+  stack, status proof only from status carriers incl. exact
+  `"404"`); neighbouring surfaces re-audited for the same
+  membership/self-corroboration pattern — mapping input list and
+  every singular `extractionId` (record/mapping/extraction/input,
+  acceptance/envelope/adoption/eff-nested) now bind exactly to the
+  extraction record, with the sibling record id (never the
+  carrying record's own assertion) threaded to eff surfaces;
+  prototype-pollution set extended to String/Number/Boolean/
+  BigInt/Symbol; deep carrier walk flags explicit undefined at
+  element/property/top level unconditionally.
+- **Prevention:** unknown values veto by construction, not by
+  token list; only narrow key-scoped vocabularies (id, content-
+  type, timestamp, method, URL, error name, prose message/detail
+  with foreign-token veto) carry benign non-absence values, and
+  unprobed single-token values (server header, level, version/
+  retry number, problem-type URI) fail closed scoped until shape-
+  probed — disclosed in core/env comments, invariants and README.
+  Extraction list/singular with no bound record is unbound
+  (receipts-eff nested mapping input likewise, unprobed shape).
+  Hardcoded standard-prototype members: a future runtime member
+  fails closed until added deliberately.
+- **Regression test:** `poc/phase0-documentcore/test/review-round11.test.mjs`
+  (4 tests importing only exports that existed on 960d9a4; 0/4
+  before the fix, envelope/acceptance/adoption sequences for the
+  extraction binding included). No assertion weakened. Full POC
+  199/199, site 20/20, `CI=false npm run build` green after. Round
+  11 was offline/fake only: no DocumentCore/staging contact after
+  the 429 hard stop; staging seed phase0-007 completion remains
+  unverified (gate 10 partial).

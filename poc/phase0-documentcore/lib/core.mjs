@@ -120,10 +120,15 @@ export function parseServerStamp(value) {
 /** Prototype pollution is an inherited carrier on EVERY record
  * (round 10 minor): an enumerable Object.prototype carrier was caught
  * by for..in, but a non-enumerable one agreed by invisibility, and a
- * polluted Array/Error/Map/Set prototype likewise. The standard own
- * members are hardcoded (capturing them at load would bless pollution
- * that predates import); anything else on those prototypes makes
- * every judged record unjudgeable until removed. */
+ * polluted Array/Error/Map/Set prototype likewise. Round 11 minor:
+ * the primitive prototypes (String/Number/Boolean/BigInt/Symbol)
+ * are carriers too — a polluted String.prototype member is inherited
+ * by every judged string value. The standard own members are
+ * hardcoded (capturing them at load would bless pollution that
+ * predates import); anything else on those prototypes makes every
+ * judged record unjudgeable until removed. Scoped: a future runtime
+ * adding a standard member to one of these prototypes fails closed
+ * until the member is added here deliberately. */
 const STANDARD_PROTOTYPE_MEMBERS = new Map([
   [Object.prototype, new Set(["constructor", "__defineGetter__",
     "__defineSetter__", "hasOwnProperty", "__lookupGetter__",
@@ -146,6 +151,24 @@ const STANDARD_PROTOTYPE_MEMBERS = new Map([
     "isSubsetOf", "isSupersetOf", "isDisjointFrom", "size",
     "symmetricDifference", "union", "values", "keys",
     Symbol.toStringTag, Symbol.iterator])],
+  [String.prototype, new Set(["length", "constructor", "anchor", "at",
+    "big", "blink", "bold", "charAt", "charCodeAt", "codePointAt",
+    "concat", "endsWith", "fontcolor", "fontsize", "fixed", "includes",
+    "indexOf", "isWellFormed", "italics", "lastIndexOf", "link",
+    "localeCompare", "match", "matchAll", "normalize", "padEnd",
+    "padStart", "repeat", "replace", "replaceAll", "search", "slice",
+    "small", "split", "strike", "sub", "substr", "substring", "sup",
+    "startsWith", "toString", "toWellFormed", "trim", "trimStart",
+    "trimLeft", "trimEnd", "trimRight", "toLocaleLowerCase",
+    "toLocaleUpperCase", "toLowerCase", "toUpperCase", "valueOf",
+    Symbol.iterator])],
+  [Number.prototype, new Set(["constructor", "toExponential", "toFixed",
+    "toPrecision", "toString", "valueOf", "toLocaleString"])],
+  [Boolean.prototype, new Set(["constructor", "toString", "valueOf"])],
+  [BigInt.prototype, new Set(["constructor", "toLocaleString",
+    "toString", "valueOf", Symbol.toStringTag])],
+  [Symbol.prototype, new Set(["constructor", "toString", "valueOf",
+    "description", Symbol.toStringTag, Symbol.toPrimitive])],
 ]);
 export function prototypePollutionErrors(label) {
   const errors = [];
@@ -221,6 +244,9 @@ export function deepCarrierErrors(value, label, { flagUndefined = false } = {},
       || (typeof value === "number" && !Number.isFinite(value))) {
     return [`${label} carries a non-JSON ${typeof value} carrier (unjudgeable identity)`];
   }
+  if (value === undefined && depth === 0) {
+    return [`${label} is explicitly undefined (corrupt carrier)`];
+  }
   if (!value || typeof value !== "object") return [];
   if (depth > 12) return [`${label} nested beyond the judging bound (unjudgeable identity)`];
   if (ancestors.has(value)) return [`${label} is circular (unjudgeable identity)`];
@@ -263,7 +289,12 @@ export function deepCarrierErrors(value, label, { flagUndefined = false } = {},
       errors.push(`${label}.${key} is a non-enumerable carrier (unjudgeable identity)`);
     }
     const child = descriptor.value;
-    if (flagUndefined && child === undefined) {
+    // Explicit undefined is a non-JSON carrier wherever it appears
+    // (round 11 minor: deepCarrierErrors([undefined]) returned [] —
+    // JSON cannot carry undefined, so a present undefined element/
+    // property is corrupt, not absence; flagUndefined is retained
+    // for call-site compatibility and no longer gates this).
+    if (child === undefined) {
       errors.push(`${label}.${key} is explicitly undefined (corrupt carrier)`);
     }
     errors.push(...deepCarrierErrors(child, `${label}.${key}`,
@@ -318,7 +349,7 @@ const IDENTITY_CARRIERS = [
  * surface below re-adds exactly the ones it judges (status vocabulary
  * per surface; run/mapping status coherence against the carrying
  * status; mappingRunId corroborated across surfaces or equal to the
- * mapping id; extractionId bound to the extraction/input). A surface
+ * mapping id; extractionId bound to the extraction record, never list membership). A surface
  * that does not re-add one rejects it as foreign. */
 const STATUS_TRIO_KEYS = ["status", "runStatus", "mappingStatus"];
 const RUN_ID_CARRIER_KEYS = ["mappingRunId", "extractionId"];
@@ -2553,7 +2584,7 @@ function selectExpiredStartRunImpl(runs, { pinned, documentId, expectedOrgId, in
     if (coherence.length) { blockers.push(run); continue; }
     const exactMatch = effectiveProcessingErrors(eff, pinned,
         { ...runCtx, mappingRunId: run.mappingRunId,
-          extractionId: run.extractionId }).length === 0
+          extractionId: isPlainObject(run.extraction) ? run.extraction.id : undefined }).length === 0
       && typeCarrierErrors(run, "run", pinned, externalRef).length === 0
       && ADOPTION_STATUSES.includes(run.status)
       && createdAt >= writtenAt - CLOCK_SKEW_TOLERANCE_MS;
@@ -3159,14 +3190,8 @@ function mappingExtractionCarrierErrorsImpl(record, label, ctx = {}
                   && extraction.status !== status))) {
         errors.push(`${at}.status ${safeCarrierShow(extraction.status ?? null)} conflicts with ${label} status ${safeCarrierShow(status ?? null)}`);
       }
-      const extractionIds = isPlainObject(mapping) && isPlainObject(mapping.input)
-        ? mapping.input.extractionIds : undefined;
-      if (extractionIds !== undefined
-          && (!Array.isArray(extractionIds) || extractionIds.length === 0
-              || !isNonEmptyString(extraction.id)
-              || !extractionIds.includes(extraction.id))) {
-        errors.push(`${label} mappingResult.input.extractionIds does not name the extraction`);
-      }
+      // Input-list binding is judged exactly below (round 11 P2-2):
+      // membership (includes) let ext-OTHER ride beside ext-1.
     }
   }
   // mappingRunId/extractionId corroboration (round 10 P2-1): a lone
@@ -3174,9 +3199,16 @@ function mappingExtractionCarrierErrorsImpl(record, label, ctx = {}
   // mappingRunId carriers across the carrying record, its eff, the
   // mapping and the extraction must all agree, and the value must be
   // corroborated — a second carrier, the mapping id, or the carrying
-  // context's carrier — never a sole unbound assertion. extractionId
-  // carriers (record/mapping/extraction/input singular) must name the
-  // extraction record or the mapping input list.
+  // context's carrier — never a sole unbound assertion. Round 11
+  // P2-2: extraction identity binds to the extraction RECORD, never
+  // to mapping-input list membership — the list let ext-OTHER ride
+  // beside ext-1, and an envelope extractionId naming a list member
+  // self-corroborated with no extraction record at all. The input
+  // list must be exactly [bound extraction id] and every singular
+  // extractionId exactly that id; with no bound record (this
+  // record's extraction, or the sibling extraction record id the
+  // caller threads as ctx.extractionId for eff surfaces) any list/
+  // singular carrier is unbound identity.
   const effRecord = isPlainObject(record.effectiveProcessing)
     ? record.effectiveProcessing : null;
   const mappingRecord = isPlainObject(mapping) ? mapping : null;
@@ -3206,13 +3238,23 @@ function mappingExtractionCarrierErrorsImpl(record, label, ctx = {}
   }
   const inputRecord = mappingRecord && isPlainObject(mappingRecord.input)
     ? mappingRecord.input : null;
-  const boundExtractionIds = new Set([
-    ...(inputRecord && Array.isArray(inputRecord.extractionIds)
-      ? inputRecord.extractionIds.filter(isNonEmptyString) : []),
-    ...(extractionRecord && isNonEmptyString(extractionRecord.id)
-      ? [extractionRecord.id] : []),
-    ...(isNonEmptyString(ctx.extractionId) ? [ctx.extractionId] : []),
-  ]);
+  const recordExtractionId = extractionRecord
+      && isNonEmptyString(extractionRecord.id)
+    ? extractionRecord.id : null;
+  const ctxExtractionId = isNonEmptyString(ctx.extractionId)
+    ? ctx.extractionId : null;
+  if (recordExtractionId && ctxExtractionId
+      && recordExtractionId !== ctxExtractionId) {
+    errors.push(`${label} extraction record id conflicts with the bound extraction context (unbound extraction identity)`);
+  }
+  const boundExtractionId = recordExtractionId ?? ctxExtractionId;
+  if (inputRecord && Object.hasOwn(inputRecord, "extractionIds")) {
+    const list = inputRecord.extractionIds;
+    if (!boundExtractionId || !Array.isArray(list)
+        || list.length !== 1 || list[0] !== boundExtractionId) {
+      errors.push(`${label} mappingResult.input.extractionIds is not exactly the bound extraction (extras/duplicates/unbound list are another operation's extraction)`);
+    }
+  }
   for (const [at, carrier] of [
     [label, record], [`${label} mappingResult`, mappingRecord],
     [`${label} extraction`, extractionRecord],
@@ -3220,8 +3262,8 @@ function mappingExtractionCarrierErrorsImpl(record, label, ctx = {}
   ]) {
     if (!carrier || !Object.hasOwn(carrier, "extractionId")) continue;
     if (!isNonEmptyString(carrier.extractionId)
-        || !boundExtractionIds.has(carrier.extractionId)) {
-      errors.push(`${at}.extractionId ${safeCarrierShow(carrier.extractionId ?? null)} does not name the extraction or mapping input (unbound extraction identity)`);
+        || carrier.extractionId !== boundExtractionId) {
+      errors.push(`${at}.extractionId ${safeCarrierShow(carrier.extractionId ?? null)} does not name the bound extraction record (list membership is not binding)`);
     }
   }
   return errors;
@@ -3263,7 +3305,7 @@ function verifyStartAcceptanceImpl(started, { documentId, pinned, expectedOrgId,
   errors.push(...identityContextErrors(started, "start acceptance", ctx));
   errors.push(...effectiveProcessingErrors(started.effectiveProcessing, pinned,
     { ...ctx, mappingRunId: started.mappingRunId,
-      extractionId: started.extractionId }));
+      extractionId: isPlainObject(started.extraction) ? started.extraction.id : undefined }));
   // Every present carrier judged incl. null (rounds 6-7): document
   // type forms, pinnedVersions kinds, externalRef, mapping/extraction
   // carriers inside the acceptance, run/mapping status carriers.
@@ -3336,7 +3378,7 @@ function verifyRunEnvelopeImpl(envelope, { runId, documentId, pinned, expectedOr
   errors.push(...identityContextErrors(envelope, `${kind} envelope`, ctx));
   errors.push(...effectiveProcessingErrors(envelope.effectiveProcessing, pinned,
     { ...ctx, mappingRunId: envelope.mappingRunId,
-      extractionId: envelope.extractionId })
+      extractionId: isPlainObject(envelope.extraction) ? envelope.extraction.id : undefined })
     .map((e) => `${kind} envelope ${e}`));
   errors.push(...typeCarrierErrors(envelope, `${kind} envelope`, pinned, externalRef));
   errors.push(...runStatusCarrierErrors(envelope, `${kind} envelope`));

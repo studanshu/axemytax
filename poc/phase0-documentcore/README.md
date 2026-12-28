@@ -310,6 +310,27 @@ records and `isNotFound` fail closed. Regression suite
 `test/review-round10.test.mjs` (12 tests, 0/12 on 10be2e1 before the
 fix, script-level cleanup/heartbeat/bootstrap sequences included;
 full POC 195/195, site 20/20).
+Round 11 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): `isNotFound` judges
+VALUES, not foreign tokens — unknown code-shaped strings (single
+token, slash/at included) and numbers other than a status-carrier
+404 veto absence anywhere (hint/items/Map/Set), absence strings are
+exact, functions/explicit-undefined/holes are invalid carriers,
+scalar carriers and strict containers are shape-judged, aliased
+nodes are rejudged per key context (true cycles only are not
+re-entered), and status proof comes only from a status carrier
+(numeric 404 or exact `"404"`; code/type 404 vetoes). Only narrow
+key-scoped vocabularies (id, content-type, timestamp, method, URL,
+error name, prose message/detail) carry benign non-absence values;
+unprobed single-token values fail closed scoped. Mapping input
+`extractionIds` is exactly `[bound extraction id]` and singular
+`extractionId` exactly that id, bound to the extraction record —
+never list membership, never self-corroborating without a record.
+String/Number/Boolean/BigInt/Symbol prototype pollution fails
+closed; explicit undefined in the deep carrier walk is corrupt.
+Regression suite `test/review-round11.test.mjs` (4 tests, 0/4 on
+960d9a4 before the fix; full POC 199/199, site 20/20, build green).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

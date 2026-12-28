@@ -196,141 +196,211 @@ export async function clients({ requireWorker = false } = {}) {
 // is not absence (round 4: status-only check returned true for it;
 // round 5: code-only check returned true for 500/403+not_found).
 export const isNotFound = (error) => {
-  if (!error || typeof error !== "object") return false;
-  // Whole-graph VALUE judging, no spelling enumeration (round 10
-  // P2-3): rounds 6-9 enumerated code/status/container spellings and
-  // each round a new spelling (reason/errorType/kind/detail/title/
-  // message, httpStatusCode/responseCode/statusText, Map, array
-  // extra props, inherited non-enumerable/symbol/meta:true) read as
-  // plain absence. Now: every reachable value is judged — any string
-  // anywhere carrying a foreign-code token vetoes absence; any
-  // carrier-shaped key (a key segment naming code/type/reason/kind/
-  // detail/title/status/error/outcome) must carry an absence value
-  // (not_found/Not Found/404); containers must be containers; Map/Set
-  // entries, array extra properties, inherited and non-enumerable
-  // carriers are walked; symbol/accessor/polluted-prototype carriers
-  // are unjudgeable. Bounded depth/nodes; exceeding the bound, a
-  // throwing getter, or no own 404 status carrier is never absence.
-  // Scoped: a legitimate error whose message/URL mentions a foreign
-  // token, or whose carrier-shaped field describes something other
-  // than the error, fails closed (thrown, never treated as absence)
-  // until a probe evidences that shape.
+  if (!error || typeof error !== "object" || Array.isArray(error)
+      || error instanceof Map || error instanceof Set) return false;
+  // Whole-graph VALUE judging (round 11 P2-1): rounds 6-10 enumerated
+  // foreign tokens/spellings and each round a new value read as plain
+  // absence (hint quota/gone/something_else, http/meta numeric 403,
+  // function code, not_found_gone substring, slash/at exemption,
+  // items/Map/Set quota, aliased node skipped under its carrier key,
+  // code/type 404 counting as status proof). Now the VALUE is judged
+  // wherever it appears, whatever the key: an unknown code-shaped
+  // string (single token) or any number other than a status-carrier
+  // 404 vetoes absence; absence strings are exact (no substring/
+  // prefix/suffix forms); functions/bigints/symbols/explicit
+  // undefined are invalid carriers; scalar carriers (code/type/
+  // status/...) must carry scalars and strict containers must carry
+  // containers; Map/Set entries, array extra properties, inherited
+  // and non-enumerable carriers are walked; symbol/accessor/polluted-
+  // prototype carriers are unjudgeable; an aliased node is REJUDGED
+  // under each key context (only a node on the current visiting
+  // stack — a true cycle — is not re-entered). Status proof comes
+  // only from a status carrier (a key segment naming status)
+  // carrying numeric 404 or the exact string "404"; 404 anywhere
+  // else vetoes. Narrow key-scoped vocabularies remain for values
+  // that are not error codes by construction: id carriers, content
+  // type, timestamps, HTTP method, URL, error name, and prose
+  // (multi-word) messages/details — prose carrying a foreign token
+  // still vetoes. Scoped fail-closed: a legitimate error carrying an
+  // unprobed single-token value (a server header, a level, a version
+  // number, a retry count) is thrown, never treated as absence,
+  // until a probe evidences that shape. Bounded depth/nodes;
+  // exceeding the bound, a throwing getter, or no status proof is
+  // never absence.
   if (prototypePollutionErrors("error").length > 0) return false;
-  const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate/i;
-  const ALLOWED = new Set(["not_found", "not-found", "notfound",
-    "notfounderror", "not found", "404"]);
+  const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate|quota|gone|exceeded|throttl/i;
+  const ABSENCE = new Set(["not_found", "not-found", "notfound",
+    "notfounderror", "not found"]);
   const CARRIER_SEGMENTS = new Set(["code", "type", "reason", "kind",
     "detail", "details", "title", "status", "error", "errors", "outcome",
     "classification"]);
+  const SCALAR_CARRIER_SEGMENTS = new Set(["code", "type", "reason",
+    "kind", "title", "status", "outcome", "classification"]);
   const CONTAINER_SEGMENTS = new Set(["meta", "context", "extra", "info",
     "detail", "details", "data", "body", "payload", "result", "response",
-    "cause", "error", "errors", "headers"]);
-  const segments = (key) => String(key)
+    "cause", "error", "errors", "headers", "items"]);
+  // Containers that may also carry a string (problem-detail style);
+  // every other container carrying a scalar is not a container.
+  const STRING_CONTAINER_SEGMENTS = new Set(["detail", "details",
+    "error", "errors"]);
+  const segments = (key) => (typeof key === "string" ? key : "")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  const isCarrierKey = (key) => segments(key)
-    .some((segment) => CARRIER_SEGMENTS.has(segment));
-  const isContainerKey = (key) => segments(key)
-    .some((segment) => CONTAINER_SEGMENTS.has(segment));
+  const hasSegment = (key, set) => segments(key)
+    .some((segment) => set.has(segment));
+  const isCarrierKey = (key) => hasSegment(key, CARRIER_SEGMENTS);
+  const isContainerKey = (key) => hasSegment(key, CONTAINER_SEGMENTS);
+  const isStatusKey = (key) => segments(key).some((segment) =>
+    segment === "status" || segment === "statuscode"
+    || segment === "httpstatus");
+  const isIdKey = (key) => {
+    const parts = segments(key);
+    return ["id", "uuid", "guid"].includes(parts[parts.length - 1]);
+  };
+  const isTimestampKey = (key) => {
+    const parts = segments(key);
+    return ["at", "date", "time", "timestamp"]
+      .includes(parts[parts.length - 1]);
+  };
+  const isContentTypeKey = (key) => segments(key).join("") === "contenttype";
+  const isScalarKey = (key) => hasSegment(key, SCALAR_CARRIER_SEGMENTS)
+    || isIdKey(key) || isTimestampKey(key) || isContentTypeKey(key)
+    || key === "name" || key === "method" || key === "url"
+    || key === "href" || key === "link";
+  let statusProof = 0;
   const stringOk = (value, key) => {
     if (FOREIGN.test(value)) return false;
-    if (key === "message") return true;
-    if (key === "name") return ["Error", "NotFoundError"].includes(value);
-    if (!isCarrierKey(key) && !isContainerKey(key)) return true;
-    const normalized = value.trim().toLowerCase();
-    if (ALLOWED.has(normalized)) return true;
-    if (/not[ _-]?found/.test(normalized)) return true;
-    // Non-code-shaped values (a content type, a URL) under a
-    // carrier-shaped key are not error codes.
-    if (/[/@]/.test(value)) return true;
-    return false;
-  };
-  const MAX_DEPTH = 8;
-  const MAX_NODES = 128;
-  let statusProof = 0;
-  let nodes = 0;
-  const seen = new Set();
-  const judgeValue = (value, key, depth) => {
-    if (typeof value === "string") return stringOk(value, key);
-    if (typeof value === "number") {
-      if (!isCarrierKey(key)) return true;
-      if (value !== 404) return false;
+    if (value === "404") {
+      if (!isStatusKey(key)) return false;
       statusProof += 1;
       return true;
     }
-    if (value === null || value === undefined
-        || typeof value === "boolean" || typeof value === "bigint"
-        || typeof value === "symbol") {
-      return !isCarrierKey(key) && !isContainerKey(key);
+    if (/^\d+$/.test(value)) return false; // numeric code anywhere else
+    if (ABSENCE.has(value.toLowerCase())) return true; // exact only
+    if (value === "") return key === "message";
+    if (key === "name") return value === "Error";
+    if (isContentTypeKey(key)) {
+      return /^[\w.+-]+\/[\w.+-]+(;\s*[\w-]+=[\w.+-]+)?$/.test(value);
     }
-    if (typeof value === "function") return true;
-    return walk(value, depth, key);
+    if (isIdKey(key)) return /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
+    if (isTimestampKey(key)) {
+      return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/
+        .test(value);
+    }
+    if (key === "method") {
+      return ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+        .includes(value);
+    }
+    if (key === "url" || key === "href" || key === "link") {
+      return /^https?:\/\/\S+$/.test(value);
+    }
+    // Prose (a human message/detail) is not a code; a single token
+    // is code-shaped and unknown single tokens veto wherever they
+    // appear, slash/at forms included (no exemption).
+    return /\s/.test(value.trim()) && !/[_/@]/.test(value);
   };
-  const walk = (node, depth, keyContext = null) => {
-    if (depth > MAX_DEPTH) return false;
-    if (seen.has(node)) return true; // cycle: already judged this node
-    seen.add(node);
-    nodes += 1;
-    if (nodes > MAX_NODES) return false;
-    if (node instanceof Map || node instanceof Set) {
-      for (const entry of node.entries()) {
-        const [entryKey, entryValue] = node instanceof Map
-          ? entry : [null, entry[1]];
-        if (typeof entryKey === "string"
-            && (FOREIGN.test(entryKey)
-                || (isCarrierKey(entryKey)
-                    && !judgeValue(entryValue, entryKey, depth + 1)))) {
-          return false;
-        }
-        if (typeof entryKey === "string" && isCarrierKey(entryKey)) continue;
-        if (!judgeValue(entryValue, keyContext ?? "meta", depth + 1)) {
-          return false;
-        }
-        if (entryKey && typeof entryKey === "object"
-            && !walk(entryKey, depth + 1, keyContext)) return false;
-      }
+  const MAX_DEPTH = 8;
+  const MAX_NODES = 128;
+  let nodes = 0;
+  const visiting = new Set();
+  const judgeValue = (value, key, depth) => {
+    if (typeof value === "string") {
+      if (isContainerKey(key)
+          && !hasSegment(key, STRING_CONTAINER_SEGMENTS)) return false;
+      return stringOk(value, key);
+    }
+    if (typeof value === "number") {
+      // The only judged number in an error graph is a status 404;
+      // every other number (403 under http/meta, a retry count, a
+      // version) is an unknown code-shaped value and vetoes.
+      if (value !== 404 || !isStatusKey(key)) return false;
+      statusProof += 1;
       return true;
     }
-    const proto = Object.getPrototypeOf(node);
-    const plainOrError = proto === Object.prototype || proto === null
-      || proto === Array.prototype || node instanceof Error;
-    if (!plainOrError && !Array.isArray(node)
-        && Object.getOwnPropertyNames(node).length === 0
-        && !(node instanceof Date) && !(node instanceof RegExp)) {
-      return false; // exotic container with invisible carriers
+    if (typeof value === "function" || typeof value === "bigint"
+        || typeof value === "symbol" || value === undefined) {
+      return false;
     }
-    // Inherited carriers: any non-standard data/accessor/symbol
-    // carrier on a custom prototype is unjudgeable evidence, however
-    // it is enumerated. Methods and the class name are not carriers.
-    let ancestor = proto;
-    while (ancestor && ancestor !== Object.prototype
-           && ancestor !== Error.prototype
-           && ancestor !== Array.prototype) {
-      if (Object.getOwnPropertySymbols(ancestor).length > 0) return false;
-      for (const key of Object.getOwnPropertyNames(ancestor)) {
-        if (key === "constructor") continue;
-        const descriptor = Object.getOwnPropertyDescriptor(ancestor, key);
-        if (!descriptor) continue;
-        if (descriptor.get || descriptor.set) return false;
-        if (typeof descriptor.value === "function") continue;
-        if (key === "name" && stringOk(descriptor.value, "name")) continue;
-        return false;
-      }
-      ancestor = Object.getPrototypeOf(ancestor);
+    if (value === null || typeof value === "boolean") {
+      return !isCarrierKey(key) && !isContainerKey(key);
     }
+    if (isScalarKey(key)) return false; // scalar carrier, container value
+    return walk(value, depth, key);
+  };
+  const walkOwnProperties = (node, depth, keyContext) => {
     if (Object.getOwnPropertySymbols(node).length > 0) return false;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        if (!Object.hasOwn(node, i)) return false; // hole carrier
+      }
+    }
     for (const key of Object.getOwnPropertyNames(node)) {
       if (key === "stack") continue;
       if (Array.isArray(node) && key === "length") continue;
       const descriptor = Object.getOwnPropertyDescriptor(node, key);
       if (!descriptor || descriptor.get || descriptor.set) return false;
-      const value = descriptor.value;
       const isIndex = Array.isArray(node) && /^\d+$/.test(key);
-      if (!judgeValue(value, isIndex ? keyContext : key, depth + 1)) {
-        return false;
-      }
+      if (!judgeValue(descriptor.value, isIndex ? keyContext : key,
+          depth + 1)) return false;
     }
     return true;
+  };
+  const walk = (node, depth, keyContext = null) => {
+    if (depth > MAX_DEPTH) return false;
+    if (visiting.has(node)) return true; // true cycle on this path
+    visiting.add(node);
+    try {
+      nodes += 1;
+      if (nodes > MAX_NODES) return false;
+      if (node instanceof Map || node instanceof Set) {
+        for (const entry of node.entries()) {
+          if (node instanceof Map) {
+            const [entryKey, entryValue] = entry;
+            if (typeof entryKey === "string") {
+              if (FOREIGN.test(entryKey)) return false;
+              if (!judgeValue(entryValue, entryKey, depth + 1)) return false;
+            } else if (entryKey && typeof entryKey === "object") {
+              if (!walk(entryKey, depth + 1, keyContext)) return false;
+              if (!judgeValue(entryValue, keyContext, depth + 1)) return false;
+            } else return false; // numeric/symbol/function map key
+          } else if (!judgeValue(entry[1], keyContext, depth + 1)) {
+            return false;
+          }
+        }
+        return walkOwnProperties(node, depth, keyContext);
+      }
+      const proto = Object.getPrototypeOf(node);
+      const plainOrError = proto === Object.prototype || proto === null
+        || proto === Array.prototype || node instanceof Error;
+      if (!plainOrError && !Array.isArray(node)
+          && Object.getOwnPropertyNames(node).length === 0
+          && !(node instanceof Date) && !(node instanceof RegExp)) {
+        return false; // exotic container with invisible carriers
+      }
+      // Inherited carriers: any non-standard data/accessor/symbol
+      // carrier on a custom prototype is unjudgeable evidence, however
+      // it is enumerated. Methods and the class name are not carriers.
+      let ancestor = proto;
+      while (ancestor && ancestor !== Object.prototype
+             && ancestor !== Error.prototype
+             && ancestor !== Array.prototype) {
+        if (Object.getOwnPropertySymbols(ancestor).length > 0) return false;
+        for (const key of Object.getOwnPropertyNames(ancestor)) {
+          if (key === "constructor") continue;
+          const descriptor = Object.getOwnPropertyDescriptor(ancestor, key);
+          if (!descriptor) continue;
+          if (descriptor.get || descriptor.set) return false;
+          if (typeof descriptor.value === "function") continue;
+          if (key === "name" && typeof descriptor.value === "string"
+              && stringOk(descriptor.value, "name")) continue;
+          return false;
+        }
+        ancestor = Object.getPrototypeOf(ancestor);
+      }
+      return walkOwnProperties(node, depth, keyContext);
+    } finally {
+      visiting.delete(node);
+    }
   };
   try {
     return walk(error, 0) && statusProof > 0;
