@@ -224,3 +224,52 @@ one would be fabrication.
   Suite failed on the previous head (new decision exports absent; the
   script sequences reproduced the reviewer's interleavings), passes
   after; staging POC re-run end-to-end (seed phase0-003, config v3).
+
+### 2026-12-28 — Independent re-review round 3: absence-as-agreement residuals (Phase 0, PR #7)
+- **Finding:** All named round-2 P1 sequences passed; NOT READY narrowly
+  on the same class one level deeper. (1) Worker fencing compared two
+  local files — a rotated token copied consistently into claim+result
+  passed the gate; nothing bound completion to the server packet.
+  (2) Adoption identity one-sided: `documentTypeVersion` uncompared, an
+  absent pinned side matched an absent run side. (3) Absent
+  externalRef/orgId/bootstrap-404 paths agreed by default. (4) Reconcile
+  corrupt-state NaN bypasses (slot generation/sequence, field revision)
+  disabled every fence comparison. (5) Lock claim wording overstated
+  probe evidence.
+- **Category:** authorization/tenancy | concurrency | idempotency |
+  contract | negative testing
+- **Root cause:** absence treated as agreement wherever identity was
+  compared, including comparisons between two local artifacts and
+  between a value and its own default; corrupt shapes reached
+  comparisons that NaN/absent values silently pass. Also: adoption was
+  built against an invented server shape — real `pipelineRuns` records
+  carry org/declared type/`typeResolution` but no
+  `effectiveProcessing` (pins live in the status envelope), so adoption
+  could never have positively identified a real run.
+- **Pattern audit:** full POC audit of optional-field equality,
+  `undefined === undefined`, NaN comparisons, missing-side matches,
+  `||`/`??` defaults that agree, and optional-chaining equality —
+  canonical encoding, idempotency/pinned defaults, starter/resumer
+  decisions, adoption, externalRef selection, claim/server-packet
+  binding, evidence, normalize/equal, nested/flat mapping extraction,
+  reconcile state/binding shapes, config drift defaults, workspace
+  hash/truncation, env guard org phase, boundedInt coercion, credential
+  presence, consumer-org proof, upload/start receipt identity, result
+  envelope status, bootstrap identity/status/404 paths, cleanup
+  absence-as-cleaned, lock timing inputs. Each instance fixed or listed
+  proven-safe with reason in the PR description.
+- **Prevention:** `presentEqual` + shape validators as the only identity
+  comparison path; persisted-state validation at every script boundary;
+  server-packet binding + heartbeat fencing probe (remaining lease
+  preserved — a default-length heartbeat shortened the lease by minutes
+  on staging and broke lease identity, found and fixed in the rerun);
+  adoption rebuilt on observed server shapes with status-envelope
+  enrichment; lock claims downgraded to probe scope; invariants updated.
+- **Regression test:** `poc/phase0-documentcore/test/review-round3.test.mjs`
+  (20 tests: server-packet/rotated-lease/rotated-token script sequences
+  with poll counts, two-sided adoption, absent externalRef/org/bootstrap
+  paths, NaN corrupt-state matrix, class-audit probes). Fail-before:
+  rotated-token sequence reproduced on previous head `e7a5808` in a
+  worktree — completion exited 0 and poll was invoked; after the fix
+  both rotated-lease and rotated-token variants are rejected before
+  poll. Staging re-run end-to-end (seed phase0-004, config v4).

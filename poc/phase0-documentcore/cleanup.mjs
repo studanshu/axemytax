@@ -2,44 +2,92 @@
 // Cleanup, honestly labeled: document SOFT-delete only (bytes/records may
 // remain server-side per DocumentCore data lifecycle); config ARCHIVE only
 // (published versions are immutable and remain archived — never claim
-// deleted/cleaned up). Reports leftovers.
+// deleted/cleaned up). Reports leftovers. Absence never agrees as
+// cleaned: no persisted state, no document receipt, a delete/archive
+// response without positive identity, or a not-found archive are all
+// failures with leftovers, never silent success (and never archive a
+// defaulted config version).
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, readJson, stateLockPath } from "./lib/core.mjs";
+import {
+  acquireLock, atomicWriteJson, CONFIG_IDS, isNonEmptyString, pocStateErrors,
+  presentEqual, readStateFile, stateLockPath,
+} from "./lib/core.mjs";
 import { clients, isNotFound, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const lock = acquireLock(stateLockPath(stateDir));
 if (!lock.acquired) { console.error("phase0: common state lock held by another starter/resumer/cleanup; exiting"); process.exit(4); }
 process.on("exit", () => lock.release());
 lock.startHeartbeat();
-const state = readJson(stateFile);
-const { config, consumer } = await clients();
+const { exists: stateExists, value: state } = readStateFile(stateFile);
+if (!stateExists) {
+  console.error("phase0: no persisted state; nothing is known to clean and no config version may be assumed — refusing (absence never agrees as cleaned)");
+  process.exit(2);
+}
+const stateErrors = pocStateErrors(state);
+if (stateErrors.length) {
+  console.error(JSON.stringify({ outcome: "corrupt-state", stateErrors }, null, 2));
+  console.error("phase0: persisted state corrupt/incomplete; refusing cleanup mutations");
+  process.exit(2);
+}
+const { config, consumer, authenticatedOrgId } = await clients();
+if (!presentEqual(state.intent.orgId, authenticatedOrgId)) {
+  console.error("phase0: authenticated org does not match persisted intent org; refusing cleanup");
+  process.exit(11);
+}
 const report = { at: new Date().toISOString(), document: null, config: [], leftovers: [] };
+const errorText = (error) => String(error?.message ?? error);
 
-if (state?.receipts?.documentId) {
+if (isNonEmptyString(state.receipts?.documentId)) {
   try {
     lock.assertOwned(); // fencing before external mutation
     const deleted = await consumer.documents.delete(state.receipts.documentId, { timeoutMs: REQUEST_TIMEOUT_MS });
-    report.document = { id: state.receipts.documentId, result: deleted, semantics: "soft-delete only" };
+    // Positive identity required: a delete response without the
+    // document id and a deletedAt stamp (e.g. document already absent)
+    // is not proof of soft-deletion.
+    if (!presentEqual(deleted?.id, state.receipts.documentId) || !isNonEmptyString(deleted?.deletedAt)) {
+      report.document = { id: state.receipts.documentId, error: "delete response missing id/deletedAt identity; soft-delete unproven", semantics: "soft-delete attempted" };
+      report.leftovers.push(`document ${state.receipts.documentId} may remain`);
+    } else {
+      report.document = { id: state.receipts.documentId, result: deleted, semantics: "soft-delete only" };
+    }
   } catch (error) {
     // Ownership loss is never swallowed into a per-item error: stop
     // immediately, write no evidence, mutate nothing further.
-    if (/ownership lost/.test(error.message)) throw error;
-    report.document = { id: state.receipts.documentId, error: error.message, semantics: "soft-delete attempted" };
+    if (/ownership lost/.test(errorText(error))) throw error;
+    report.document = { id: state.receipts.documentId, error: errorText(error), semantics: "soft-delete attempted" };
     report.leftovers.push(`document ${state.receipts.documentId} may remain`);
   }
+} else {
+  // No document receipt: the upload may still have committed
+  // server-side (outcome-unknown). Skipping the document and archiving
+  // config would report success over a possibly-live document.
+  report.document = { id: null, error: "no documentId receipt; outcome-unknown upload may exist server-side — reconcile by externalRef before cleanup", semantics: "soft-delete not attempted" };
+  report.leftovers.push("document identity unknown (no receipt); may remain server-side");
 }
 // Archive policy before the mapping profile it references, at the
-// version the persisted intent pinned (v1 first run, v2 rerun, ...).
-const configVersion = state?.intent?.pinned?.processingPolicyVersion ?? 1;
+// version the persisted intent pinned — validated present above, never
+// defaulted to v1.
+const configVersion = state.intent.pinned.processingPolicyVersion;
 for (const [kind, id] of [["processingPolicies", CONFIG_IDS.processingPolicyId], ["mappingProfiles", CONFIG_IDS.mappingProfileId]]) {
   try {
     lock.assertOwned();
     const archived = await config[kind].archive(id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
-    report.config.push({ id, version: configVersion, status: archived.status, semantics: "archived; published version immutable and remains archived" });
+    if (!presentEqual(archived?.id, id) || !presentEqual(archived?.version, configVersion)
+        || archived?.status !== "archived") {
+      report.config.push({ id, version: configVersion, error: `archive response identity/status unproven (${archived?.id ?? null}@${archived?.version ?? null} status ${archived?.status ?? null})` });
+      report.leftovers.push(`config ${id}@${configVersion} may remain published`);
+    } else {
+      report.config.push({ id, version: configVersion, status: archived.status, semantics: "archived; published version immutable and remains archived" });
+    }
   } catch (error) {
-    if (/ownership lost/.test(error.message)) throw error;
-    if (isNotFound(error)) report.config.push({ id, version: configVersion, status: "not-found" });
-    else { report.config.push({ id, version: configVersion, error: error.message }); report.leftovers.push(`config ${id}@${configVersion} may remain published`); }
+    if (/ownership lost/.test(errorText(error))) throw error;
+    if (isNotFound(error)) {
+      // Not-found is not "already cleaned": the pinned config may be
+      // under another org/version or already removed by someone else.
+      // Surface as a failure with a leftover, never success.
+      report.config.push({ id, version: configVersion, status: "not-found", error: "archive target not found; cleanup unproven" });
+      report.leftovers.push(`config ${id}@${configVersion} not found at archive; state unproven`);
+    } else { report.config.push({ id, version: configVersion, error: errorText(error) }); report.leftovers.push(`config ${id}@${configVersion} may remain published`); }
   }
 }
 report.leftovers.push("published config versions remain archived (immutable), document soft-deleted only, run/extraction/mapping records remain per DocumentCore retention");
@@ -50,5 +98,5 @@ console.log(JSON.stringify(report, null, 2));
 // partial cleanup as success. (Archived/soft-deleted leftovers listed in
 // report.leftovers are expected semantics, not failures; failures are the
 // per-item errors above.)
-const failures = [report.document?.error, ...report.config.filter((c) => c.error)].filter(Boolean);
+const failures = [report.document?.error, ...report.config.filter((c) => c.error).map((c) => c.error)].filter(Boolean);
 if (failures.length) { console.error(`phase0: cleanup incomplete: ${failures.join("; ")}`); process.exitCode = 1; }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  acquireLock, atomicWriteJson, decideResume, FIXTURE_LINES, idempotencyKey,
+  acquireLock, atomicWriteJson, decideResume, FIXTURE_LINES, idempotencyKey, PINNED,
   normalizeValue, reconcile, syntheticPdf, validateIdentification, sha256,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
@@ -13,7 +13,7 @@ import { sampleApplication } from "../lib/fixture.mjs";
 const output = { partner: { panNumber: "aaapz1234c", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
   baseRevisions: { panNumber: 5, name: 5, fatherName: 5, dateOfBirth: 5 }, ...extra,
 });
 
@@ -82,7 +82,7 @@ test("normalization: PAN case/spacing, DOB formats, name whitespace", () => {
 });
 
 test("idempotency keys: deterministic, namespaced, bound to content", () => {
-  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc" };
+  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED };
   assert.equal(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "start", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base, contentSha256: "xyz" }));
@@ -123,7 +123,7 @@ test("crash-point resume decisions: outcome-unknown never fresh key", () => {
   assert.equal(decideResume(started, "awaiting-manual-review").action, "stop-manual-review");
   assert.equal(decideResume(started, "complete").action, "fetch-result-reconcile");
   assert.equal(decideResume(started, "failed").action, "stop-terminal");
-  assert.equal(decideResume({ ...started, appliedMarker: {} }, "complete").action, "already-applied");
+  assert.equal(decideResume({ ...started, appliedMarker: { runId: "r" } }, "complete").action, "already-applied");
 });
 
 test("write-ahead intent precedes network (simulated ordering)", async () => {

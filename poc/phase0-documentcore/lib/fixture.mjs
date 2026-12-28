@@ -8,6 +8,8 @@
 const field = (value, source, revision, extra = {}) => ({ value, source, revision, provenance: null, tombstone: false, ...extra });
 
 export function sampleApplication(seed = "phase0-001", generation = 1) {
+  if (typeof seed !== "string" || seed.trim() === "") throw new TypeError("sampleApplication: seed must be a non-empty string");
+  if (!Number.isInteger(generation) || generation < 1) throw new TypeError("sampleApplication: generation must be a positive integer");
   return {
     applicationId: `axemytax-phase0-app-${seed}`,
     status: "draft",

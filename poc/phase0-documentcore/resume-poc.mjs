@@ -10,7 +10,7 @@
 // manual poll loop (interactive agent as external AI worker; unattended
 // production agent operation undecided/unproven). awaiting-manual-review
 // -> stop and surface.
-import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, readJson, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath } from "./lib/core.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, isNonEmptyString, isPlainObject, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
@@ -25,11 +25,19 @@ if (lock.stolen) console.error("phase0: stole stale state lock (previous holder 
 lock.startHeartbeat();
 
 try {
-  const state = readJson(stateFile);
-  if (!state?.intent) { console.error("phase0: no persisted intent; run run-poc.mjs first"); throw new Exit(2); }
+  const { exists: stateExists, value: state } = readStateFile(stateFile);
+  if (!stateExists) { console.error("phase0: no persisted intent; run run-poc.mjs first"); throw new Exit(2); }
+  // Corrupt/partial persisted state fails closed before any network
+  // call: absent externalRef/orgId/keys/pinned/binding never agree by
+  // default and never crash mid-recovery.
+  const stateErrors = pocStateErrors(state);
+  if (stateErrors.length) {
+    console.error(JSON.stringify({ outcome: "corrupt-state", stateErrors }, null, 2));
+    throw new Exit(11);
+  }
   const { consumer, authenticatedOrgId } = await clients();
-  if (state.intent.orgId && state.intent.orgId !== authenticatedOrgId) {
-    console.error("phase0: authenticated org does not match persisted intent org; failing closed");
+  if (!presentEqual(state.intent.orgId, authenticatedOrgId)) {
+    console.error("phase0: authenticated org does not match persisted intent org (or intent org absent); failing closed");
     throw new Exit(11);
   }
   const deadline = Date.now() + MAX_WALL_MS;
@@ -42,7 +50,9 @@ try {
     for await (const doc of consumer.documents.iterate({ limit: 50 }, { timeoutMs: 30_000 })) {
       scanned += 1;
       if (scanned > MAX_SCAN) { console.error("phase0: externalRef recovery scan bound reached; stop for manual reconciliation"); throw new Exit(5); }
-      if (doc.externalRef?.type === state.intent.externalRef.type && doc.externalRef?.id === state.intent.externalRef.id && !doc.deletedAt) {
+      if (presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
+          && presentEqual(doc.externalRef?.id, state.intent.externalRef.id)
+          && isNonEmptyString(doc.id) && !doc.deletedAt) {
         found.push(doc);
         if (found.length > 1) break; // ambiguity established; stop scanning
       }
@@ -56,12 +66,18 @@ try {
     if (state.receipts?.runId && !state.appliedMarker) {
       try {
         const envelope = await consumer.fullProcessing.status(state.receipts.runId, { timeoutMs: 30_000 });
+        if (!isNonEmptyString(envelope?.status)) {
+          console.error("phase0: status envelope carries no status; stop for manual reconciliation");
+          throw new Exit(11);
+        }
         status = envelope.status;
         state.receipts.lastStatus = status;
         lock.assertOwned();
         atomicWriteJson(stateFile, state);
       } catch (error) {
-        const retryAfterMs = Number(error?.retryAfterMs ?? (error?.headers?.["retry-after"] ? Number(error.headers["retry-after"]) * 1000 : 0));
+        const rawRetryAfter = error?.retryAfterMs ?? (error?.headers?.["retry-after"] ? Number(error.headers["retry-after"]) * 1000 : 0);
+        // NaN Retry-After must not become a zero-delay busy loop.
+        const retryAfterMs = Number.isFinite(rawRetryAfter) && rawRetryAfter > 0 ? rawRetryAfter : 0;
         if (error?.status === 429 || retryAfterMs > 0) {
           const remaining = deadline - Date.now();
           if (remaining <= 0) { console.error(JSON.stringify({ outcome: "polling-exhausted", reason: "wall-clock during 429 backoff", status })); throw new Exit(9); }
@@ -74,6 +90,10 @@ try {
     const decision = decideResume(state, status);
     console.log(JSON.stringify({ iteration, status, decision: decision.action }));
 
+    if (decision.action === "corrupt-state" || decision.action === "stop-unknown-status") {
+      console.error(JSON.stringify({ outcome: decision.action, status: decision.status ?? status, note: decision.note }));
+      throw new Exit(11);
+    }
     if (decision.action === "already-applied") { console.log("phase0: result already applied (applied-marker present); duplicate delivery is a no-op"); exhausted = false; break; }
     if (decision.action === "outcome-unknown-upload" || decision.action === "outcome-unknown-upload-expired") {
       // Lookup by externalRef (identity includes generation+sequence),
@@ -87,6 +107,10 @@ try {
       }
       if (selection.outcome === "not-found") {
         console.error(`phase0: outcome-unknown upload not found by externalRef (${decision.action}); stop for manual reconciliation (do NOT resubmit)`);
+        throw new Exit(5);
+      }
+      if (!presentEqual(selection.document.orgId, authenticatedOrgId)) {
+        console.error("phase0: externalRef match carries no org stamp or a different org; failing closed for manual reconciliation");
         throw new Exit(5);
       }
       state.receipts.documentId = selection.document.id;
@@ -104,7 +128,14 @@ try {
         mappingProfileVersion: pinned.mappingProfileVersion, processingPolicyId: CONFIG_IDS.processingPolicyId,
         processingPolicyVersion: pinned.processingPolicyVersion,
       }, { idempotencyKey: state.intent.keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
-      state.receipts.runId = started.fullProcessingRunId ?? started.pipelineRunId;
+      const replayedRunId = started?.fullProcessingRunId ?? started?.pipelineRunId;
+      if (!isNonEmptyString(replayedRunId)
+          || (started.fullProcessingRunId !== undefined && started.pipelineRunId !== undefined
+              && started.fullProcessingRunId !== started.pipelineRunId)) {
+        console.error("phase0: start replay acceptance missing/conflicting runId; stop for manual reconciliation (never a fresh key)");
+        throw new Exit(5);
+      }
+      state.receipts.runId = replayedRunId;
       state.receipts.startReplayed = true;
       lock.assertOwned();
       atomicWriteJson(stateFile, state);
@@ -115,12 +146,35 @@ try {
       // could start a second run. Reconcile from the document's existing
       // runs first; adopt only a uniquely identified run matching the
       // persisted pins, otherwise stop. Never blind resubmission.
-      const runs = await consumer.documents.pipelineRuns(state.receipts.documentId, { timeoutMs: REQUEST_TIMEOUT_MS });
-      // Positive identity only: pins present+equal, declared type,
-      // document identity, created at/after intent. An unpinned
-      // unrelated run is never adopted (absent pin != matching pin).
+      const rawRuns = await consumer.documents.pipelineRuns(state.receipts.documentId, { timeoutMs: REQUEST_TIMEOUT_MS });
+      if (!Array.isArray(rawRuns) || rawRuns.length > 100) {
+        console.error("phase0: expired start outcome-unknown: run list absent or beyond bounded adoption scan; stop for manual reconciliation");
+        throw new Exit(5);
+      }
+      // Real shapes (staging 2026-12-28): pipelineRuns records carry
+      // org/declared type/typeResolution but no effectiveProcessing;
+      // policy/mapping pins live in the fullProcessing.status envelope.
+      // Merge that envelope per candidate; a candidate whose envelope
+      // cannot be read is unidentifiable and never adopted.
+      const runs = [];
+      for (const run of rawRuns) {
+        const candidateId = run?.id ?? run?.fullProcessingRunId ?? run?.pipelineRunId;
+        if (!isNonEmptyString(candidateId)) { runs.push(run); continue; }
+        try {
+          const envelope = await consumer.fullProcessing.status(candidateId, { timeoutMs: REQUEST_TIMEOUT_MS });
+          runs.push({ ...run,
+            fullProcessingRunId: envelope?.fullProcessingRunId,
+            pipelineRunId: envelope?.pipelineRunId,
+            effectiveProcessing: envelope?.effectiveProcessing });
+        } catch { runs.push(run); }
+      }
+      // Positive identity only, two-sided: every pin present on both
+      // sides and equal (documentTypeVersion included), org/document
+      // identity, created at/after intent. An unpinned unrelated run is
+      // never adopted (absent pin != matching pin).
       const selection = selectExpiredStartRun(runs, {
         pinned: state.intent.pinned, documentId: state.receipts.documentId,
+        expectedOrgId: authenticatedOrgId,
         intentWrittenAt: state.intent.writtenAt,
       });
       if (selection.outcome !== "unique") {
@@ -149,6 +203,10 @@ try {
     if (decision.action === "stop-terminal") { console.error(`phase0: run terminal (${status}); no retry under a fresh key`); throw new Exit(7); }
     if (decision.action === "fetch-result-reconcile") {
       const result = await consumer.fullProcessing.result(state.receipts.runId, { timeoutMs: 30_000 });
+      if (!isPlainObject(result) || result.status !== "complete") {
+        console.error(`phase0: result envelope status ${JSON.stringify(result?.status ?? null)} is not "complete"; surfacing, never reconciling an absent/non-complete result`);
+        throw new Exit(8);
+      }
       const mappingOutput = result.mappingResult?.output ?? null;
       if (!mappingOutput) { console.error("phase0: complete but no mappingResult.output; surfacing envelope keys:", Object.keys(result)); throw new Exit(8); }
       const binding = { ...state.intent.binding, documentId: state.receipts.documentId, runId: state.receipts.runId };
@@ -165,8 +223,10 @@ try {
         outcome: first.outcome, changes: first.changes,
         conflicts: first.conflictsAdded.map(({ field, kind }) => ({ field, kind })),
         duplicateDeliveryOutcome: duplicate.outcome,
-        partnerFieldSources: Object.fromEntries(Object.entries(state.application.partners[0].fields).map(([k, v]) => [k, { source: v.source, revision: v.revision, hasValue: v.value !== null }])),
-        slotState: state.application.partners[0].slotState,
+        partnerFieldSources: state.application.partners[0]
+          ? Object.fromEntries(Object.entries(state.application.partners[0].fields).map(([k, v]) => [k, { source: v.source, revision: v.revision, hasValue: v.value !== null }]))
+          : {},
+        slotState: state.application.partners[0]?.slotState ?? null,
       }, null, 2));
       exhausted = false;
       break;

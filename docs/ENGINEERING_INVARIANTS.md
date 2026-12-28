@@ -88,12 +88,14 @@ marked, until the backend repo exists and proves them.
   heartbeat/release/assertOwned reject stale owners, assertOwned is
   validated BEFORE every external mutation and every local-state write,
   and external calls carry bounded timeouts. The owner record is staged
-  + renamed atomically (no empty lock ever visible); stale takeover
-  (30 min silence, aged empty/corrupt legacy lock included) is an atomic
-  rename: exactly one contender wins the rename, moved owner verified,
-  mismatch restores best-effort + fails closed (restore-window third
-  claimant displaces the fresh owner, whose fencing aborts it before
-  mutating — availability cost, not mutual-exclusion loss). Enforced:
+  + renamed into place (protocol never intentionally publishes an empty
+  lock); stale takeover (30 min silence, aged empty/corrupt legacy lock
+  included) renames the aged lock aside: one winner in tested local-
+  POSIX races, moved owner verified, mismatch restores best-effort +
+  fails closed (restore-window third claimant displaces the fresh
+  owner, whose fencing aborts it before its next mutation —
+  availability lost in that window; network filesystems, clock skew and
+  paused holders unproven). Enforced:
   `lib/core.mjs:acquireLock/stateLockPath` + all scripts. Verified:
   script-level starter-vs-resumer/cleanup concurrency, 8-way takeover
   races (valid + empty lock), stale-owner and cleanup-ownership-loss
@@ -112,16 +114,40 @@ marked, until the backend repo exists and proves them.
   authenticated organization (server-stamped claim org cross-checked
   against workspace identity and persisted intent org); fencing token +
   input fingerprint must be present on the claim and equal on the result
-  (absent-on-both is not a match); any org/document/run/task/type
-  mismatch fails closed before completion. Enforced:
-  `lib/core.mjs:verifyClaimBinding/verifyCompletionFencing`,
-  `complete-identification.mjs`, `lib/env.mjs:clients` (per-credential
-  org read-back). Verified: unit + script-level wrong-org/unrelated-
-  document/absent-token probes (poll never invoked) + staging rerun.
+  (absent-on-both is not a match); completion is additionally bound to
+  the server-issued packet identity (fingerprint, lease within heartbeat
+  drift and unexpired, stage, contract, pinned document type id+version,
+  OCR text — present on the server packet and equal two-sided) and the
+  token itself is server-validated by the fenced heartbeat probe
+  (remaining lease preserved) before any completion mutation, so a
+  rotated/stale/absent token fails closed even when local claim/result
+  files agree with each other. Enforced:
+  `lib/core.mjs:verifyClaimBinding/verifyCompletionFencing/
+  verifyServerPacketBinding`, `complete-identification.mjs`,
+  `lib/env.mjs:clients` (per-credential org read-back). Verified: unit +
+  script-level rotated-lease/rotated-token/wrong-org/unrelated-document/
+  absent-token probes (poll never invoked) + staging rerun.
 - Polling exhaustion is an explicit non-success outcome (exit 9
   `polling-exhausted`), never silent success. Evidence validation rejects
   empty-normalized values and field-format-invalid values. Verified:
   script-level exhaustion test + evidence probes.
+- Absence-as-agreement is prohibited as a class (round 3): identity is
+  only established by a value present on both sides and equal
+  (`presentEqual` + shape validators in `lib/core.mjs`). Absent/partial
+  pinned versions (adoption compares `documentTypeVersion` two-sided),
+  externalRef, orgId, keys, receipts, claim identity, or config identity
+  fail closed; corrupt persisted/application state (NaN/string/absent
+  numbers, status, removed, slot state, field records, duplicate
+  partner ids) is rejected before fences are judged; a present-but-
+  corrupt state file is never "fresh"; bootstrap preflight 404/truncated
+  register and cleanup not-found/absent receipts are failures, never
+  success; canonical encoding distinguishes absent/undefined/NaN from
+  empty/null. Lock claims are scoped to what probes prove (local POSIX
+  races, fencing abort before next mutation; network filesystems, clock
+  skew, paused holders unproven). Verified:
+  `test/review-round3.test.mjs` (unit + script-level sequences; rotated-
+  token sequence reproduced on previous head, poll invoked there,
+  rejected after) + staging rerun.
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

@@ -35,13 +35,13 @@ const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
   baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 }, ...extra,
 });
 const FIXTURE_HASH = sha256(syntheticPdf(FIXTURE_LINES));
 const intentFor = (extra = {}) => ({
   seed: "script-test", orgId: "document-core-agent-staging",
-  binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
+  binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
   keys: { upload: "k-up", start: "k-start" }, contentSha256: FIXTURE_HASH,
   pinned: pinnedFor(1),
   externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
@@ -62,7 +62,7 @@ test("P1-a decideStarter: existing intent any receipts state -> recover, never o
   const withRun = { intent: intentFor(), receipts: { documentId: "doc-1", runId: "run-1" }, appliedMarker: null };
   assert.equal(decideStarter(withRun, starterRequest()).action, "already-started");
   assert.equal(decideStarter(null, starterRequest()).action, "fresh");
-  assert.equal(decideStarter({ receipts: {} }, starterRequest()).action, "fresh");
+  assert.equal(decideStarter({ receipts: {} }, starterRequest()).action, "existing-intent-unresolved"); // present-but-intent-less state is corrupt, never fresh (round 3)
 });
 test("P1-a/P2 decideStarter: identity mismatch unresolved fails closed; applied + new sequence reprocesses", () => {
   const unresolved = { intent: intentFor(), receipts: {}, appliedMarker: null };
@@ -83,20 +83,24 @@ test("P1-a/P2 decideStarter: identity mismatch unresolved fails closed; applied 
 
 // ---------- P1-b expired-start positive identity ----------
 const runFor = (extra = {}) => ({
-  id: "run-1", documentId: "doc-1", status: "awaiting-agent",
+  id: "run-1", documentId: "doc-1", orgId: "document-core-agent-staging", status: "awaiting-agent",
+  declaredDocumentTypeId: "pan",
+  typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
   createdAt: new Date(Date.now() + 1000).toISOString(),
   effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
                          mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
                          documentTypeId: "pan" },
   ...extra,
 });
-const adoptCtx = () => ({ pinned: pinnedFor(1), documentId: "doc-1", intentWrittenAt: new Date().toISOString() });
+const adoptCtx = () => ({ pinned: pinnedFor(1), documentId: "doc-1", expectedOrgId: "document-core-agent-staging", intentWrittenAt: new Date().toISOString() });
 test("P1-b expired-start adoption requires positive pin/type/document/created identity", () => {
   assert.equal(selectExpiredStartRun([runFor()], adoptCtx()).outcome, "unique");
   // The reviewer's probe: unrelated single run, no pins at all.
   assert.equal(selectExpiredStartRun([{ id: "run-x", status: "awaiting-agent" }], adoptCtx()).outcome, "not-found");
   assert.equal(selectExpiredStartRun([runFor({ effectiveProcessing: {} })], adoptCtx()).outcome, "not-found");
-  const noType = runFor(); delete noType.effectiveProcessing.documentTypeId;
+  const noType = runFor();
+  delete noType.effectiveProcessing.documentTypeId;
+  delete noType.declaredDocumentTypeId; delete noType.typeResolution;
   assert.equal(selectExpiredStartRun([noType], adoptCtx()).outcome, "not-found");
   const wrongType = runFor(); wrongType.effectiveProcessing.documentTypeId = "aadhaar";
   assert.equal(selectExpiredStartRun([wrongType], adoptCtx()).outcome, "not-found");
@@ -300,7 +304,9 @@ test("script P1-a starter rerun over expired no-receipt intent: no duplicate upl
   seedState(dir,
     { intent, application: sampleApplication("script-test"), receipts: {}, appliedMarker: null },
     { calls: [], config: {}, documents: [{ id: "doc_fake_1", orgId: "document-core-agent-staging", externalRef: intent.externalRef }],
-      runs: [{ id: "run_fake_1", documentId: "doc_fake_1", status: "awaiting-agent",
+      runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
+               declaredDocumentTypeId: "pan",
+               typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
                createdAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS).toISOString(),
                effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
                                       mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
@@ -357,11 +363,19 @@ test("script P1-c absent fencing tokens / wrong worker org / wrong consumer org 
   assert.equal(started.code, 0, started.stderr);
   const state = pocState(dir);
   const ocr = "Name\nSYNTHETIC TEST PARTNER\nPermanent Account Number\nAAAPZ1234C";
+  const lease = new Date(Date.now() + 300_000).toISOString();
+  const packetFor = () => ({ taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
+              stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+              inputFingerprint: "fp-1", leaseExpiresAt: lease,
+              pinnedVersions: { documentType: { id: "pan", version: 1 } },
+              document: { id: state.receipts.documentId, type: "pan" },
+              input: { extractedText: ocr, document: { documentId: state.receipts.documentId } } });
   const claim = (extra = {}) => [{
     taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
-    stageType: "information-identification", fencingToken: "fence-1", inputFingerprint: "fp-1",
-    packet: { taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
-              document: { id: state.receipts.documentId, type: "pan" }, input: { extractedText: ocr } },
+    stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+    claimId: "claim-1", leaseExpiresAt: lease,
+    fencingToken: "fence-1", inputFingerprint: "fp-1",
+    packet: packetFor(),
     ...extra,
   }];
   const result = (extra = {}) => ({
@@ -383,7 +397,7 @@ test("script P1-c absent fencing tokens / wrong worker org / wrong consumer org 
   writeFileSync(path.join(dir, ".local/claim.json"), JSON.stringify(claim()));
   writeFileSync(path.join(dir, ".local/result.json"), JSON.stringify(result()));
   const fake = fakeState(dir);
-  fake.claimPacket = { pipelineRunId: state.receipts.runId, document: { id: state.receipts.documentId, type: "pan" } };
+  fake.serverPacket = packetFor();
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify(fake));
   const wrongWorker = await runScript("complete-identification.mjs", scriptEnv(dir, { FAKE_DC_WORKER_ORG: "some-other-org" }));
   assert.notEqual(wrongWorker.code, 0, wrongWorker.stdout + wrongWorker.stderr);

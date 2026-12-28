@@ -240,14 +240,19 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    lock/lease — starter, resumer, cleanup, bootstrap and worker
    completion share it, heartbeat for the whole hold, and ownership is
    validated before each external mutation and each local-state write.
-   Stale takeover is an atomic rename (exactly one contender wins the
-   rename; the moved owner is verified, mismatch restores best-effort
-   and fails closed — a third process claiming in the restore window
-   displaces the fresh owner, whose fencing then aborts it before
-   mutating; availability, not mutual exclusion, is what that window
-   costs). The POC lock claims its owner record atomically (staging dir
-   + rename), so no empty lock is ever visible; an aged empty/corrupt
-   legacy lock is still takeover-able.
+   Stale takeover renames the aged lock aside; in the tested races on
+   a local POSIX filesystem one contender wins that rename and losers
+   fail closed, the moved owner is verified, and a mismatch restores
+   best-effort and fails closed — a third process claiming in the
+   restore window displaces the fresh owner, whose fencing then aborts
+   it before its next mutation (availability is lost in that window;
+   fencing is the only barrier). The POC lock stages its owner record
+   and renames it into place, so the protocol never intentionally
+   publishes an empty lock; an aged empty/corrupt legacy lock is still
+   takeover-able. Not proven: network filesystems, clock skew between
+   contenders, or a holder paused past the stale horizon mid-mutation
+   (only its next fencing check aborts). Production uses Firestore
+   transactions, not this file lock.
 2. **Deterministic keys**: `hash(logical operation + application +
    partner + slot + generation + sequence + content hash + pinned
    versions)`, namespaced per operation (upload ≠ start). Same logical
@@ -265,10 +270,13 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    start with the **same** key and detect new-vs-deduped runId from the
    replayed acceptance; at/after expiry the record may be gone, so first
    look up the document's existing runs and adopt only a uniquely
-   *positively* identified run — every pin present and equal (an absent
-   pin is not a matching pin), declared document type matching, run
-   naming this document, created at/after the intent (clock-skew
-   tolerance) — never blind resubmission. A `writtenAt` far in the
+   *positively* identified run — every pin present on BOTH sides and
+   equal, `documentTypeVersion` included (absence on either side fails
+   closed; if the server run record carries the type version nowhere,
+   adoption stops for manual reconciliation rather than agreeing by
+   absence), run naming this document with one consistent run id and a
+   present non-terminal status, created at/after the intent
+   (clock-skew tolerance) — never blind resubmission. A `writtenAt` far in the
    future (clock skew) resolves by lookup too, never by replay.
 5. **Poll** from Cloud Tasks (status only): bounded attempts, exponential
    backoff with jitter, `Retry-After` honored, per-job max duration →
@@ -293,12 +301,18 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    optional env var), document, run, task and stage type against the
    persisted binding; fencing token and input fingerprint must be
    present on the claim and equal on the result (absent on both sides is
-   not a match); any mismatch fails closed. Every credential is bound,
-   not only org-admin: the consumer credential's org is read back by a
-   server read scoped to it, and the worker credential's org by fetching
-   the task packet under the worker credential itself — mismatch or
-   unverifiable fails closed before completion. In a shared org this is
-   what stops completing another application's task.
+   not a match). Local-file agreement is not enough: completion is bound
+   to the **server-issued packet identity** — the packet fetched fresh
+   under the worker credential must carry the same fingerprint, lease
+   (within heartbeat drift; expired lease refused), stage, contract,
+   pinned document type id+version and OCR text as the local
+   claim/result/intent, and the fencing token itself is server-validated
+   by the fenced heartbeat probe (preserving the remaining lease)
+   before any completion mutation. A rotated/stale/absent token fails
+   closed before completion. Every credential is bound, not only
+   org-admin: the consumer credential's org is read back by a server
+   read scoped to it. In a shared org this is what stops completing
+   another application's task, or completing under a dead claim.
 
 Statuses handled explicitly: `uploaded`, `waiting`, `queued`,
 `processing`, `mapping` (poll, bounded, heartbeat-held lock, per-request
@@ -359,7 +373,15 @@ generation, sequence, baseRevisions-per-field)`. Rules (all POC-tested):
   with an `unknown-source-preserved` conflict (never treated as
   overwritable), and a missing-snapshot delivery does not advance the
   slot sequence (a corrected redelivery at the same sequence can still
-  apply). Legacy partner-level scalar `lastAppliedSequence` carries no
+  apply). Corrupt application state is rejected outright before any
+  fence is judged: NaN/string/absent slot generation or sequence, field
+  revision, application status, `removed`, slot state or field record
+  never bypass a comparison by making it false; duplicate partner ids
+  and absent binding documentId/mappingProfileVersion likewise fail
+  closed. Nested and flat mapping representations that disagree are
+  ambiguous and fail closed; a nested null never resurrects a flat
+  value. Absence-as-agreement is the named class: identity is only
+  ever established by a value present on both sides and equal. Legacy partner-level scalar `lastAppliedSequence` carries no
   slot identity, so it quarantines (`legacy-slot-state-unmigrated`,
   scalar retained) until a human migrates it to per-slot state —
   seeding whichever slot arrives first would be order-dependent.
@@ -584,6 +606,44 @@ script level, not against staging.
 Limits unchanged: declared type (classification skipped), deterministic
 mapping, synthetic text-layer PDF, interactive-agent worker, local state
 file (Firestore/browser-close unexercised), polling hook disabled.
+
+### Rerun after review round 3 (2026-12-28, staging)
+
+Independent re-review of round 2 (NOT READY narrowly:
+absence-as-agreement residuals — worker fencing not bound to the server
+packet, one-sided adoption identity, absent externalRef/orgId/
+bootstrap-404 paths, reconcile corrupt-state NaN bypasses, lock claim
+wording) was fixed as a class with a full POC audit
+(`test/review-round3.test.mjs`, 20 tests; rotated-token sequence
+reproduced on the previous head, where completion passed and poll was
+invoked, and rejected after). Staging re-run, seed `phase0-004`, config
+**v4**: bootstrap mapping created+published; policy create timed out
+(outcome-unknown), discover-first rerun found the identical draft and
+published it, third run already-published-identical, use-case count 0.
+Document `doc_db5c7baf48a0455eae075c8bb148c910` (deduplicated), run
+`run_9ab8e62421ee4299868a19c40b60e947`, resume → `awaiting-agent`,
+task `task_6715cba3a53e87361238a74e8f6cd8da` claimed, identification
+authored only from packet OCR. First validate-only passed server-packet
+binding + heartbeat probe, but the default-length heartbeat shortened
+the lease by minutes and the subsequent completion correctly refused
+on lease mismatch; the heartbeat now preserves the remaining lease
+(±120s drift tolerance, token probe is the fencing authority), the
+task was re-claimed after lease expiry, and validate-only → complete
+succeeded (`sr_6867b9c14a62168007557ee49bf40e7c`). Resume → `complete`,
+mapping `map_377f9ff168751417422abe9e0096cf70` reconciled (populated /
+manual-preserved-conflict / confirmed-preserved-conflict /
+preserved-cleared; duplicate `duplicate`), third resume
+already-applied. Real-shape probe before cleanup: `pipelineRuns`
+records carry org/declared type/`typeResolution` (incl.
+`documentTypeVersion`) but no `effectiveProcessing` — adoption now
+merges the status envelope per candidate. Cleanup: document
+soft-deleted (`deletedAt` returned), config v4 archived, worker queue
+empty. Limits unchanged: declared type (classification skipped),
+deterministic mapping, synthetic format-valid text-layer PDF,
+interactive-agent worker (unattended operation unproven), local state
+file, polling hook disabled (one-off manual polling only),
+outcome-unknown/expired branches script-tested against the fake SDK,
+not against staging.
 
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image

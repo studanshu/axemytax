@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, pinnedFor, readJson, sha256, stateLockPath, syntheticPdf } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, isNonEmptyString, isPlainObject, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -22,7 +22,19 @@ const lock = acquireLock(stateLockPath(stateDir));
 if (!lock.acquired) { console.error("phase0: common state lock held by another starter/resumer/cleanup; exiting"); process.exit(4); }
 process.on("exit", () => lock.release());
 lock.startHeartbeat();
-const existing = readJson(stateFile);
+// Absent state file = fresh start. A PRESENT state file that is corrupt
+// or intent-less is never "fresh": overwriting it could blind-duplicate
+// a committed upload whose intent was damaged.
+const { exists: stateExists, value: existingState } = readStateFile(stateFile);
+if (stateExists) {
+  const errors = pocStateErrors(existingState);
+  if (errors.length) {
+    console.error(JSON.stringify({ action: "corrupt-existing-state", stateErrors: errors }, null, 2));
+    console.error("phase0: existing state file is corrupt/incomplete; refusing to overwrite — manual reconciliation required");
+    process.exit(5);
+  }
+}
+const existing = stateExists ? existingState : null;
 // Retention-aware starter (same rule as the resumer): an existing intent
 // in ANY receipts state is never overwritten while unresolved. The
 // previous archive-only-if-receipts rule blindly re-uploaded over an
@@ -95,8 +107,10 @@ const upload = await consumer.documents.upload(
     metadata: { phase: "axemytax-phase0", synthetic: true } },
   { idempotencyKey: keys.upload, timeoutMs: REQUEST_TIMEOUT_MS },
 );
-if (upload.document?.orgId && upload.document.orgId !== authenticatedOrgId) {
-  throw new Error(`upload landed in org ${upload.document.orgId}, expected ${authenticatedOrgId}; refusing to continue`);
+// Absent org/id on the upload receipt never agrees: the document must
+// be positively stamped with the authenticated org before we proceed.
+if (!isNonEmptyString(upload?.document?.id) || !presentEqual(upload.document.orgId, authenticatedOrgId)) {
+  throw new Error(`upload receipt missing document id or org stamp (org ${upload?.document?.orgId ?? null}, expected ${authenticatedOrgId}); refusing to continue`);
 }
 state.receipts.documentId = upload.document.id;
 state.receipts.uploadDeduplicated = upload.deduplicated ?? null;
@@ -112,9 +126,30 @@ const started = await consumer.fullProcessing.start(upload.document.id, {
   processingPolicyVersion: pinned.processingPolicyVersion,
   // force deliberately absent: never implicit force.
 }, { idempotencyKey: keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
-state.receipts.runId = started.fullProcessingRunId ?? started.pipelineRunId;
+const startedRunId = started?.fullProcessingRunId ?? started?.pipelineRunId;
+if (!isNonEmptyString(startedRunId) || !isNonEmptyString(started?.status)) {
+  // A start acceptance without a run id/status is outcome-unknown, not
+  // success: state keeps the documentId receipt and resume reconciles
+  // by same-key replay / run lookup. Never persist an absent runId as
+  // a started run.
+  throw new Error("start acceptance missing runId/status; outcome-unknown — run resume-poc.mjs (same-key replay/lookup), never a fresh key");
+}
+if (started.fullProcessingRunId !== undefined && started.pipelineRunId !== undefined
+    && started.fullProcessingRunId !== started.pipelineRunId) {
+  throw new Error("start acceptance carries conflicting run id fields; outcome-unknown — manual reconciliation");
+}
+const eff = started.effectiveProcessing;
+if (!isPlainObject(eff)
+    || !presentEqual(eff.processingPolicyId, CONFIG_IDS.processingPolicyId)
+    || !presentEqual(eff.processingPolicyVersion, pinned.processingPolicyVersion)
+    || !presentEqual(eff.mappingProfileId, CONFIG_IDS.mappingProfileId)
+    || !presentEqual(eff.mappingProfileVersion, pinned.mappingProfileVersion)
+    || !presentEqual(eff.documentTypeId, pinned.documentTypeId)) {
+  throw new Error("start acceptance effectiveProcessing absent or pin-mismatched; outcome-unknown — run resume-poc.mjs, never a fresh key");
+}
+state.receipts.runId = startedRunId;
 state.receipts.startStatus = started.status;
-state.receipts.effectiveProcessing = started.effectiveProcessing ?? null;
+state.receipts.effectiveProcessing = eff;
 lock.assertOwned();
 atomicWriteJson(stateFile, state);
 

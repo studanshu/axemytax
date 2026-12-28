@@ -4,7 +4,7 @@
 // defaults and no use-case bindings are read for writing or touched —
 // preflight snapshots their hashes before/after and aborts on any change.
 // Published versions are immutable: cleanup archives, never deletes.
-import { acquireLock, atomicWriteJson, configDefinitions, contentHash, pinnedFor, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, configDefinitions, contentHash, pinnedFor, presentEqual, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
 import { clients, configVersion, isNotFound, REQUEST_TIMEOUT_MS, stateDir } from "./lib/env.mjs";
 import path from "node:path";
 
@@ -18,11 +18,17 @@ const definitions = configDefinitions(configVersion);
 async function snapshotUntouched() {
   // Preflight reads fail closed: a workspace read failure must abort
   // bootstrap, never snapshot as null and compare equal to itself.
+  // A 404 here is NOT "zero use cases": absence of the read must never
+  // agree with itself before/after while bindings go unverified. Any
+  // preflight read failure aborts bootstrap before any config mutation.
   const [useCases, workspace] = await Promise.all([
-    config.useCases.listAll({}, { timeoutMs: REQUEST_TIMEOUT_MS }).catch((e) => { if (isNotFound(e)) return []; throw e; }),
+    config.useCases.listAll({}, { timeoutMs: REQUEST_TIMEOUT_MS }),
     config.workspace({ timeoutMs: REQUEST_TIMEOUT_MS }),
   ]);
-  if (!workspace?.organizationId) throw new Error("preflight: workspace read returned no organizationId; failing closed");
+  if (!Array.isArray(useCases)) throw new Error("preflight: useCases list did not return an array; failing closed");
+  if (!presentEqual(workspace?.organizationId, authenticatedOrgId)) {
+    throw new Error("preflight: workspace organization absent or does not match authenticated org; failing closed");
+  }
   // Content hashes over the full records (config content, no secrets);
   // content itself is not printed or persisted, only hashes are.
   return {
@@ -36,25 +42,44 @@ async function ensure(kind, definition, validateKind) {
   const resource = config[kind];
   let existing = null;
   try { existing = await resource.get(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS }); }
-  catch (error) { if (!isNotFound(error)) throw error; }
+  catch (error) {
+    // Plain 404 AFTER per-credential org verification means this config
+    // version does not exist yet (discover-first create path, with the
+    // created id/version checked below). Tenant mismatch / auth / 5xx
+    // are not absence and fail closed via isNotFound's narrow match.
+    if (!isNotFound(error)) throw error;
+  }
 
   if (existing) {
-    if (!sameConfigContent(kind, definition, existing)) {
+    // The stored record must positively be this config, this version,
+    // this org, in a known lifecycle state — absent identity fields
+    // never agree by being stripped from the content comparison.
+    if (!presentEqual(existing.id, definition.id) || !presentEqual(existing.version, configVersion)
+        || !presentEqual(existing.orgId, authenticatedOrgId)) {
+      throw new Error(`drift: ${definition.id}@${configVersion} stored record identity mismatch (id/version/org absent or different). Refusing to proceed.`);
+    }
+    if (!sameConfigContent(kind, definition, existing, { expectedOrgId: authenticatedOrgId })) {
       throw new Error(`drift: ${definition.id}@${configVersion} exists with different content (desired hash ${contentHash(definition).slice(0, 12)}). Refusing to overwrite; published versions are immutable.`);
     }
     if (existing.status === "published") return { id: definition.id, version: configVersion, status: "published", action: "already-published-identical" };
     if (existing.status === "archived") throw new Error(`${definition.id}@${configVersion} is archived (previous POC cleanup). Refusing to resurrect; rerun with PHASE0_CONFIG_VERSION=${configVersion + 1}.`);
+    if (existing.status !== "draft") throw new Error(`${definition.id}@${configVersion} stored status ${JSON.stringify(existing.status ?? null)} is not a known lifecycle state; refusing to publish over it.`);
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
     if (!validation.valid) throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation.errors)}`);
     lock.assertOwned();
     const created = await resource.create(definition, { timeoutMs: REQUEST_TIMEOUT_MS });
-    if (created.version !== configVersion) throw new Error(`${definition.id}: create allocated version ${created.version}, not ${configVersion}. Nothing published; resolve manually.`);
+    if (!presentEqual(created?.id, definition.id) || !presentEqual(created?.version, configVersion)) {
+      throw new Error(`${definition.id}: create returned id/version ${created?.id ?? null}@${created?.version ?? null}, not ${definition.id}@${configVersion}. Nothing published; resolve manually.`);
+    }
   }
   lock.assertOwned();
   const published = await resource.publish(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
-  if (published.status !== "published") throw new Error(`${definition.id}@${configVersion} publish returned ${published.status}`);
+  if (!presentEqual(published?.id, definition.id) || !presentEqual(published?.version, configVersion)
+      || published?.status !== "published") {
+    throw new Error(`${definition.id}@${configVersion} publish returned ${published?.id ?? null}@${published?.version ?? null} status ${published?.status ?? null}`);
+  }
   return { id: definition.id, version: configVersion, status: "published", action: existing ? "published-identical-draft" : "created-and-published" };
 }
 

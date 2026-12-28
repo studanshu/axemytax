@@ -21,7 +21,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  acquireLock, decideResume, IDEMPOTENCY_RETENTION_MS, idempotencyKey, reconcile,
+  acquireLock, decideResume, IDEMPOTENCY_RETENTION_MS, idempotencyKey, PINNED, reconcile,
   selectExternalRefMatch, stateLockPath, validateIdentification, verifyClaimBinding,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
@@ -30,7 +30,7 @@ const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
   baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 }, ...extra,
 });
 
@@ -60,7 +60,7 @@ test("P1-1 all mutating scripts share the one common state lock", () => {
 
 // ---------- P1-2 idempotency class ----------
 test("P1-2 keys: A(gen1)->B(gen2)->A(gen3) same content never collides; retry reuses; new sequence differs", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", contentSha256: "same-content" };
+  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", contentSha256: "same-content", pinned: PINNED };
   const a1 = idempotencyKey({ ...base, generation: 1, sequence: 1 });
   const b2 = idempotencyKey({ ...base, generation: 2, sequence: 2 });
   const a3 = idempotencyKey({ ...base, generation: 3, sequence: 3 });
@@ -85,16 +85,21 @@ test("P1-2 retention boundary: replay inside 24h, lookup/reconcile at and after 
 });
 
 // ---------- P1-3 worker isolation ----------
+const LEASE = new Date(Date.now() + 300_000).toISOString();
 const claimFor = (extra = {}) => ({
   taskId: "task-1", orgId: "document-core-agent-staging", pipelineRunId: "run-1",
-  fencingToken: "fence-1", inputFingerprint: "fp-1",
-  stageType: "information-identification",
+  fencingToken: "fence-1", inputFingerprint: "fp-1", claimId: "claim-1",
+  stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+  leaseExpiresAt: LEASE,
   packet: { taskId: "task-1", orgId: "document-core-agent-staging", pipelineRunId: "run-1",
+            stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+            inputFingerprint: "fp-1", leaseExpiresAt: LEASE,
+            pinnedVersions: { documentType: { id: "pan", version: 1 } },
             document: { id: "doc-1", type: "pan" } },
   ...extra,
 });
 const stateFor = () => ({
-  intent: { orgId: "document-core-agent-staging", pinned: { documentTypeId: "pan" } },
+  intent: { orgId: "document-core-agent-staging", pinned: { ...PINNED } },
   receipts: { documentId: "doc-1", runId: "run-1" },
 });
 test("P1-3 claim binding: exact org/document/run/task/type passes; every mismatch fails closed", () => {
@@ -309,8 +314,8 @@ test("script P1-2/P2 expired outcome-unknown: multi-match externalRef fails clos
   const ref = { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" };
   writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
     intent: { seed: "script-test", orgId: "document-core-agent-staging", externalRef: ref,
-              keys: { upload: "k-up", start: "k-start" }, pinned: { documentTypeId: "pan", mappingProfileVersion: 1, processingPolicyVersion: 1 },
-              binding: {}, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
+              keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
+              binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
     application: sampleApplication("script-test"), receipts: {}, appliedMarker: null,
   }));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], runs: [], config: {}, documents: [
@@ -327,13 +332,15 @@ test("script P1-2 expired start: unique existing run adopted by lookup, no resub
   writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
     intent: { seed: "script-test", orgId: "document-core-agent-staging",
               externalRef: { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" },
-              keys: { upload: "k-up", start: "k-start" }, pinned: { documentTypeId: "pan", mappingProfileVersion: 1, processingPolicyVersion: 1 },
-              binding: {}, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
+              keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
+              binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
     application: sampleApplication("script-test"), receipts: { documentId: "doc_fake_1" }, appliedMarker: null,
   }));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], config: {},
     documents: [{ id: "doc_fake_1", externalRef: { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" } }],
-    runs: [{ id: "run_fake_1", documentId: "doc_fake_1", status: "awaiting-agent",
+    runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
+             declaredDocumentTypeId: "pan",
+             typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
              createdAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS).toISOString(),
              effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
                                     mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
@@ -360,11 +367,19 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
   assert.equal(started.code, 0, started.stderr);
   const state = pocState(dir);
   const ocr = "Name\nSYNTHETIC TEST PARTNER\nPermanent Account Number\nAAAPZ1234C";
+  const lease = new Date(Date.now() + 300_000).toISOString();
+  const packetFor = () => ({ taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
+              stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+              inputFingerprint: "fp-1", leaseExpiresAt: lease,
+              pinnedVersions: { documentType: { id: "pan", version: 1 } },
+              document: { id: state.receipts.documentId, type: "pan" },
+              input: { extractedText: ocr, document: { documentId: state.receipts.documentId } } });
   const makeClaim = (overrides = {}) => [{
     taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
-    stageType: "information-identification", fencingToken: "fence-1", inputFingerprint: "fp-1",
-    packet: { taskId: "task_fake_1", orgId: "document-core-agent-staging", pipelineRunId: state.receipts.runId,
-              document: { id: state.receipts.documentId, type: "pan" }, input: { extractedText: ocr } },
+    stageId: "stage-1", stageType: "information-identification", contractVersion: "1",
+    claimId: "claim-1", leaseExpiresAt: lease,
+    fencingToken: "fence-1", inputFingerprint: "fp-1",
+    packet: packetFor(),
     ...overrides,
   }];
   writeFileSync(path.join(dir, ".local/result.json"), JSON.stringify({
@@ -386,7 +401,7 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
   assert.equal(existsSync(path.join(dir, "poll.log")), false);
   // Correctly bound claim completes exactly once.
   const fake = fakeState(dir);
-  fake.claimPacket = { pipelineRunId: state.receipts.runId, document: { id: state.receipts.documentId, type: "pan" } };
+  fake.serverPacket = packetFor();
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify(fake));
   writeFileSync(path.join(dir, ".local/claim.json"), JSON.stringify(makeClaim()));
   const ok = await runScript("complete-identification.mjs", env);
@@ -397,10 +412,10 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
 });
 test("bootstrap preflight: own phase0 register entries excluded, other workspace changes still trip", async () => {
   const { workspaceHashExcludingPhase0 } = await import("../lib/core.mjs");
-  const before = { organizationId: "org", resources: { mappingProfiles: [{ id: "other-profile", version: 1 }] } };
-  const afterOwn = { organizationId: "org", resources: { mappingProfiles: [
+  const before = { organizationId: "org", truncated: false, resources: { mappingProfiles: [{ id: "other-profile", version: 1 }] } };
+  const afterOwn = { organizationId: "org", truncated: false, resources: { mappingProfiles: [
     { id: "other-profile", version: 1 }, { id: "axemytax-phase0-pan-to-partner", version: 2, status: "published" }] } };
-  const afterOther = { organizationId: "org", resources: { mappingProfiles: [{ id: "other-profile", version: 2 }] } };
+  const afterOther = { organizationId: "org", truncated: false, resources: { mappingProfiles: [{ id: "other-profile", version: 2 }] } };
   assert.equal(workspaceHashExcludingPhase0(before), workspaceHashExcludingPhase0(afterOwn));
   assert.notEqual(workspaceHashExcludingPhase0(before), workspaceHashExcludingPhase0(afterOther));
 });

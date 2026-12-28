@@ -46,7 +46,11 @@ export class ConfigurationClient {
   constructor() {
     this.mappingProfiles = configKind("mappingProfiles");
     this.processingPolicies = configKind("processingPolicies");
-    this.useCases = { listAll: async () => { record({ method: "useCases.listAll" }); return []; } };
+    this.useCases = { listAll: async () => {
+      record({ method: "useCases.listAll" });
+      if (process.env.FAKE_DC_USECASES_404 === "1") throw notFound();
+      return [];
+    } };
   }
   async workspace() {
     const s = record({ method: "workspace" });
@@ -54,7 +58,7 @@ export class ConfigurationClient {
     if (failAfter !== undefined && s.calls.filter((c) => c.method === "workspace").length > Number(failAfter)) {
       throw Object.assign(new Error("workspace read failed (fake)"), { status: 503 });
     }
-    return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging", resources: {} };
+    return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging", truncated: false, resources: {} };
   }
   async validate() { record({ method: "validate" }); return { valid: true, errors: [] }; }
 }
@@ -73,7 +77,7 @@ export class ConsumerClient {
           s.documents.push(doc); save(s);
         }
         await delay(Number(process.env.FAKE_DC_UPLOAD_DELAY_MS ?? 0));
-        return { document: { id: doc.id, orgId: doc.orgId }, deduplicated };
+        return { document: process.env.FAKE_DC_UPLOAD_NO_ORG === "1" ? { id: doc.id } : { id: doc.id, orgId: doc.orgId }, deduplicated };
       },
       iterate: async function* () { for (const doc of load().documents) yield structuredClone(doc); },
       list: async () => { record({ method: "documents.list" }); return { items: structuredClone(load().documents) }; },
@@ -100,6 +104,7 @@ export class ConsumerClient {
       documentTypes: {
         get: async (id, version) => {
           record({ method: "consumer.documentTypes.get", id, version });
+          if (process.env.FAKE_DC_TYPE_404 === "1") throw notFound();
           return { id, version: version ?? 1, status: "published",
                    orgId: process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging" };
         },
@@ -111,6 +116,7 @@ export class ConsumerClient {
         let run = s.runs.find((r) => r.idempotencyKey === options.idempotencyKey);
         if (!run) {
           run = { id: `run_fake_${s.runs.length + 1}`, documentId, idempotencyKey: options.idempotencyKey,
+                  documentTypeVersion: 1,
                   createdAt: new Date().toISOString(),
                   status: process.env.FAKE_DC_STATUS ?? "awaiting-agent",
                   effectiveProcessing: { processingPolicyId: input.processingPolicyId, processingPolicyVersion: input.processingPolicyVersion,
@@ -119,11 +125,15 @@ export class ConsumerClient {
           s.runs.push(run); save(s);
         }
         await delay(Number(process.env.FAKE_DC_START_DELAY_MS ?? 0));
+        if (process.env.FAKE_DC_START_NO_RUNID === "1") return { status: run.status, effectiveProcessing: run.effectiveProcessing };
         return { fullProcessingRunId: run.id, status: run.status, effectiveProcessing: run.effectiveProcessing };
       },
       status: async (runId) => {
         record({ method: "fullProcessing.status", runId });
-        return { status: process.env.FAKE_DC_STATUS ?? load().runs.find((r) => r.id === runId)?.status ?? "awaiting-agent" };
+        const run = load().runs.find((r) => r.id === runId);
+        return { status: process.env.FAKE_DC_STATUS ?? run?.status ?? "awaiting-agent",
+                 fullProcessingRunId: runId, pipelineRunId: runId,
+                 documentId: run?.documentId, effectiveProcessing: run?.effectiveProcessing };
       },
       result: async (runId) => {
         record({ method: "fullProcessing.result", runId });
@@ -140,9 +150,23 @@ export class AgentClient {
   async getTask(taskId) {
     record({ method: "worker.getTask", taskId });
     const s = load();
-    const claim = s.claimPacket ?? {};
-    return { taskId, orgId: process.env.FAKE_DC_WORKER_ORG ?? "document-core-agent-staging",
-             pipelineRunId: claim.pipelineRunId, stageType: "information-identification",
-             document: claim.document };
+    // Tests seed the exact server-issued packet (s.serverPacket); the
+    // worker-org env override simulates a credential from another org.
+    const packet = structuredClone(s.serverPacket ?? {});
+    return { ...packet, taskId: packet.taskId ?? taskId,
+             orgId: process.env.FAKE_DC_WORKER_ORG ?? packet.orgId ?? "document-core-agent-staging" };
+  }
+  async heartbeat(claimed, leaseMs) {
+    record({ method: "worker.heartbeat", taskId: claimed?.taskId });
+    const s = load();
+    // Fenced server probe: a rotated/stale token is rejected, exactly
+    // like the real heartbeat endpoint. Tests seed s.serverFencingToken
+    // to simulate rotation after the local claim was written.
+    if (process.env.FAKE_DC_HEARTBEAT_FAIL === "1"
+        || (s.serverFencingToken !== undefined && claimed?.fencingToken !== s.serverFencingToken)) {
+      throw Object.assign(new Error("lease lost: fencing token stale (fake)"), { status: 409, code: "lease_lost" });
+    }
+    return { taskId: claimed?.taskId, status: "claimed",
+             leaseExpiresAt: new Date(Date.now() + (leaseMs ?? 300_000)).toISOString() };
   }
 }

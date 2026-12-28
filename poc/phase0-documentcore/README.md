@@ -83,8 +83,8 @@ node ~/workspace/document-core-agent/poll.mjs status
 # {fencingToken, inputFingerprint, contractVersion:"1", model:"<model used>",
 #  output:{contractVersion:"1", fields:{<path>:[{rawValue, confidence,
 #    evidence:{page:null, quote:"<exact OCR line>"}}]}}}
-node complete-identification.mjs --validate-only  # org/document/run binding + evidence validation
-node complete-identification.mjs                  # re-verifies binding + evidence, then completes via poll.mjs; refuses on any mismatch
+node complete-identification.mjs --validate-only  # state shape + org/document/run binding + server-packet identity + heartbeat fencing probe + evidence validation (extends lease by preserving remaining time; completes nothing)
+node complete-identification.mjs                  # re-verifies everything, then completes via poll.mjs; refuses on any mismatch, rotated/stale token included
 node resume-poc.mjs           # poll -> fetch result -> reconcile -> applied-marker
 node cleanup.mjs              # soft-delete document, archive config, report leftovers
 ```
@@ -109,15 +109,26 @@ Locking: starter, resumer, cleanup, bootstrap and completion all take the
 ONE common `state.lock`, heartbeat for the whole hold, and assert
 ownership before every external mutation and every local-state write;
 every external call carries a bounded timeout. The owner record is
-staged and renamed into place atomically, so no empty lock is ever
-visible; an aged empty/corrupt legacy lock is still takeover-able. Stale
-takeover (30 min heartbeat silence) is an atomic rename — exactly one
-contender wins the rename, the moved owner is verified, and a mismatch
+staged and renamed into place, so the protocol never intentionally
+publishes an empty lock; an aged empty/corrupt legacy lock is still
+takeover-able. Stale takeover (30 min heartbeat silence) renames the
+aged lock aside — in the tested races on a local POSIX filesystem one
+contender wins that rename, the moved owner is verified, and a mismatch
 restores best-effort and fails closed (a third process claiming in the
-restore window displaces the fresh owner, whose fencing aborts it before
-mutating). A stale owner's heartbeat/release/assert are rejected. A
+restore window displaces the fresh owner, whose fencing aborts it
+before its next mutation; availability is lost in that window). A stale
+owner's heartbeat/release/assert are rejected in the tested
+interleavings. Not proven: network filesystems, clock skew between
+contenders, a holder paused past the stale horizon mid-mutation. A
 crashed holder therefore blocks resume until the silence horizon; that
 is the protocol, not a leak.
+
+Absence-as-agreement rule (round 3): identity is only ever established
+by a value present on both sides and equal. Absent externalRef/orgId/
+pins/tokens/lease/receipts, corrupt persisted state (NaN/string/absent
+numbers or shapes), a present-but-corrupt state file, bootstrap
+preflight 404s, and cleanup not-founds all fail closed with named
+errors — never default, never agree, never report success.
 
 ## Crash points and resume behavior
 
@@ -134,7 +145,7 @@ is the protocol, not a leak.
 | While awaiting-manual-review | runId | Resume stops and surfaces (exit 6); never polls through a human decision |
 | After result fetched, before applied-marker | runId | Re-fetch + reconcile; applied-run registry makes re-delivery a no-op |
 | After applied-marker | marker + reconciled application | Resume reports already-applied; duplicate delivery is a no-op |
-| Concurrent starter/resumer/cleanup | one common `state.lock` + owner token | Second writer fails closed (exit 4); every holder heartbeats for the whole hold; steal only after 30 min silence via atomic rename (exactly one contender wins the rename; aged empty/corrupt lock also takeover-able); ex-holder heartbeat/release/assert rejected; ownership loss mid-cleanup aborts with no evidence write |
+| Concurrent starter/resumer/cleanup | one common `state.lock` + owner token | Second writer fails closed (exit 4) in tested interleavings; every holder heartbeats for the whole hold; steal only after 30 min silence by renaming the aged lock aside (one winner in tested local-POSIX races; aged empty/corrupt lock also takeover-able); ex-holder heartbeat/release/assert rejected; ownership loss mid-cleanup aborts with no evidence write |
 | Polling bound exhausted | runId + last status | Explicit non-success: exit 9 `polling-exhausted`; state persisted, later resume continues |
 
 Idempotency keys are deterministic:

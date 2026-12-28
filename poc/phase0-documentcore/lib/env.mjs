@@ -7,7 +7,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertStagingEnvironment, boundedInt } from "./core.mjs";
+import { assertStagingEnvironment, boundedInt, isNonEmptyString, isPlainObject, presentEqual } from "./core.mjs";
 
 export const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const stateDir = process.env.PHASE0_STATE_DIR ?? path.join(pocDir, ".local");
@@ -21,6 +21,23 @@ export const generation = boundedInt(process.env.PHASE0_GENERATION, { fallback: 
 export const sequence = boundedInt(process.env.PHASE0_SEQUENCE, { fallback: 1, min: 1, max: 9999, name: "PHASE0_SEQUENCE" });
 
 function credentials() {
+  // Presence is validated explicitly: an absent/blank credential must
+  // fail here with a named error, never flow into a client constructor
+  // or a server read that might agree by absence. Values never printed.
+  const requirePresent = (creds) => {
+    for (const field of ["baseUrl", "orgAdminApiKey", "consumerApiKey"]) {
+      if (!isNonEmptyString(creds[field])) {
+        throw new Error(`credentials: ${field} missing or blank; set DOCUMENT_CORE_BASE_URL + DOCUMENT_CORE_ORG_ADMIN_API_KEY + DOCUMENT_CORE_CONSUMER_API_KEY, or DOCUMENT_CORE_CREDENTIALS_FILE=<path> (never pass secrets as arguments)`);
+      }
+    }
+    if (creds.workerCredential !== undefined && !isNonEmptyString(creds.workerCredential)) {
+      throw new Error("credentials: workerCredential present but blank; refusing");
+    }
+    if (creds.orgId !== undefined && !isNonEmptyString(creds.orgId)) {
+      throw new Error("credentials: configured orgId present but blank; refusing");
+    }
+    return creds;
+  };
   const fromEnv = {
     baseUrl: process.env.DOCUMENT_CORE_BASE_URL,
     orgAdminApiKey: process.env.DOCUMENT_CORE_ORG_ADMIN_API_KEY,
@@ -28,17 +45,18 @@ function credentials() {
     workerCredential: process.env.DOCUMENT_CORE_WORKER_CREDENTIAL,
     orgId: process.env.DOCUMENT_CORE_ORG_ID,
   };
-  if (fromEnv.baseUrl && fromEnv.orgAdminApiKey && fromEnv.consumerApiKey && !process.env.DOCUMENT_CORE_CREDENTIALS_FILE) return fromEnv;
+  if (fromEnv.baseUrl && fromEnv.orgAdminApiKey && fromEnv.consumerApiKey && !process.env.DOCUMENT_CORE_CREDENTIALS_FILE) return requirePresent(fromEnv);
   const file = process.env.DOCUMENT_CORE_CREDENTIALS_FILE;
   if (file) {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    return {
+    if (!isPlainObject(parsed)) throw new Error("credentials: credentials file must contain a JSON object");
+    return requirePresent({
       baseUrl: fromEnv.baseUrl ?? parsed.apiBaseUrl,
       orgAdminApiKey: fromEnv.orgAdminApiKey ?? parsed.orgAdminApiKey,
       consumerApiKey: fromEnv.consumerApiKey ?? parsed.apiKey,
       workerCredential: fromEnv.workerCredential ?? parsed.workerCredential,
       orgId: fromEnv.orgId ?? parsed.orgId,
-    };
+    });
   }
   throw new Error("set DOCUMENT_CORE_BASE_URL + DOCUMENT_CORE_ORG_ADMIN_API_KEY + DOCUMENT_CORE_CONSUMER_API_KEY, or DOCUMENT_CORE_CREDENTIALS_FILE=<path> (see README; never pass secrets as arguments)");
 }
@@ -69,12 +87,23 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 async function consumerOrgId(consumer) {
   try {
     const type = await consumer.configuration.documentTypes.get("pan", 1, { timeoutMs: REQUEST_TIMEOUT_MS });
-    if (type?.orgId) return type.orgId;
+    // The record must be the type that was asked for, org-stamped and
+    // published; a different/absent identity proves nothing about the
+    // credential and falls through to the document-list proof.
+    if (presentEqual(type?.id, "pan") && presentEqual(type?.version, 1)
+        && type?.status === "published" && isNonEmptyString(type?.orgId)) return type.orgId;
   } catch (error) { if (!isNotFound(error)) throw error; }
-  const page = await consumer.documents.list({ limit: 1 }, { timeoutMs: REQUEST_TIMEOUT_MS });
-  const orgId = page?.items?.find((doc) => doc?.orgId)?.orgId;
-  if (!orgId) throw new Error("environment guard: consumer credential organization could not be verified by server read; failing closed");
-  return orgId;
+  const page = await consumer.documents.list({ limit: 5 }, { timeoutMs: REQUEST_TIMEOUT_MS });
+  const items = Array.isArray(page?.items) ? page.items : [];
+  // Every listed document must carry the same org stamp; picking the
+  // first stamped document while others are unstamped/different would
+  // agree by absence.
+  if (items.length === 0 || items.some((doc) => !isNonEmptyString(doc?.orgId))) {
+    throw new Error("environment guard: consumer credential organization could not be verified by server read; failing closed");
+  }
+  const orgIds = new Set(items.map((doc) => doc.orgId));
+  if (orgIds.size !== 1) throw new Error("environment guard: consumer document list carries multiple organizations; failing closed");
+  return items[0].orgId;
 }
 
 export async function clients({ requireWorker = false } = {}) {
@@ -86,12 +115,16 @@ export async function clients({ requireWorker = false } = {}) {
   // back from the server under the org-admin credential (never the
   // optionally-supplied env/credentials-file orgId, which is only a
   // cross-check when present).
-  assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, override });
+  assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, orgIdPending: true, override });
+  if (typeof sdk.ConfigurationClient !== "function" || typeof sdk.ConsumerClient !== "function"
+      || typeof sdk.orgAdminApiKey !== "function" || typeof sdk.consumerApiKey !== "function") {
+    throw new Error("environment guard: SDK lacks ConfigurationClient/ConsumerClient credential factories; failing closed");
+  }
   const config = new sdk.ConfigurationClient({ baseUrl: creds.baseUrl, credential: sdk.orgAdminApiKey(creds.orgAdminApiKey) });
   const consumer = new sdk.ConsumerClient({ baseUrl: creds.baseUrl, credential: sdk.consumerApiKey(creds.consumerApiKey) });
   const workspace = await config.workspace({ timeoutMs: REQUEST_TIMEOUT_MS });
   const authenticatedOrgId = workspace?.organizationId;
-  if (!authenticatedOrgId) throw new Error("environment guard: authenticated organization could not be read from workspace; failing closed");
+  if (!isNonEmptyString(authenticatedOrgId)) throw new Error("environment guard: authenticated organization could not be read from workspace; failing closed");
   assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, orgId: authenticatedOrgId, override });
   if (creds.orgId && creds.orgId !== authenticatedOrgId && !override) {
     throw new Error(`environment guard: configured org ${creds.orgId} != authenticated org ${authenticatedOrgId}; failing closed`);
@@ -118,4 +151,8 @@ export async function clients({ requireWorker = false } = {}) {
   return { sdk, sdkPath, sdkVersion, baseUrl: creds.baseUrl, orgId: authenticatedOrgId, authenticatedOrgId, consumerOrgId: consumerOrg, config, consumer, agent };
 }
 
-export const isNotFound = (error) => error?.status === 404 || error?.statusCode === 404 || error?.code === "not_found" || error?.code === "tenant_mismatch";
+// Plain not-found only. A tenant_mismatch is an authorization signal,
+// not absence: treating it as not-found let bootstrap "create" over a
+// cross-tenant record and cleanup report a cross-tenant archive as
+// not-found success. It must fail closed everywhere.
+export const isNotFound = (error) => error?.status === 404 || error?.statusCode === 404 || error?.code === "not_found";

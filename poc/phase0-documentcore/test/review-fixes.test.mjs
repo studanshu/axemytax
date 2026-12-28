@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   acquireLock, assertStagingEnvironment, atomicWriteJson, boundedInt, decideResume,
-  idempotencyKey, normalizeValue, reconcile, sameConfigContent, STAGING_BASE_URL,
+  idempotencyKey, normalizeValue, PINNED, reconcile, sameConfigContent, STAGING_BASE_URL,
   validateIdentification,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
@@ -15,7 +15,7 @@ import { sampleApplication } from "../lib/fixture.mjs";
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
   baseRevisions: { panNumber: 5, name: 5, fatherName: 5, dateOfBirth: 5 }, ...extra,
 });
 
@@ -117,7 +117,7 @@ test("P2 reconcile validation: malformed application/binding/output rejected; in
   assert.equal(result.application.partners[0].fields.panNumber.value, null); // object value never coerced/stored
 });
 test("P2 keys: unambiguous encoding, undefined/blank seed rejected", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc" };
+  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED };
   assert.notEqual(idempotencyKey(base), idempotencyKey({ ...base, applicationId: "a", partnerId: "b\np" }));
   assert.throws(() => idempotencyKey({ ...base, seed: undefined }), TypeError);
   assert.throws(() => idempotencyKey({ ...base, seed: "  " }), TypeError);
