@@ -382,6 +382,37 @@ marked, until the backend repo exists and proves them.
   only — no DocumentCore/staging contact after the 429 hard stop;
   staging seed phase0-007 completion remains UNVERIFIED (gate item
   10 partial).
+  Round 12: `isNotFound` judges key NAMES, not only values — a
+  foreign-vocabulary object/array-extra/Map key (`tenantMismatch`,
+  `quotaExceeded`, `forbidden`, `quota`, `deletedAt`,
+  `validationErrors`) or a contradicting polarity key
+  (`found/exists/available/success: true`, `missing/absent: false`)
+  vetoes absence whatever benign value it carries. Status proof is
+  an exact carrier set (`status`/`statusCode`/`status_code`/
+  `httpStatus`/`httpStatusCode`/`http_status`/`http_status_code`,
+  numeric 404 or exact `"404"`); status-segment neighbours
+  (`statusId`/`statusAt`/`statusText`/`fooStatus`/`statusFoo`/
+  `responseStatus`) never prove and veto beside a proof, numeric
+  and string forms coherent. Prose is only a message/detail/
+  details/title/statusText vocabulary; payment/insufficient/
+  billing prose and prose mentions of a non-404 status code veto;
+  generic prose beside an exact proof is a conscious accept (human
+  text, not a carrier). Total entries (scalar properties, Map/Set
+  entries, array elements, ≤512) and scalar/key text length are
+  bounded whole-graph; judging stops at the bound, own-name
+  enumeration of a huge object remains runtime O(n). `stack` is
+  judged, not skipped (non-string vetoes; non-frame lines
+  foreign-scanned on plain objects as on Errors). Conscious
+  fail-closed: full axios errors, RFC 9457 problem details and raw
+  header maps are thrown, never absence, until shape-probed.
+  Function/Promise/Date/RegExp prototype pollution fails judges
+  and `isNotFound` closed (other exotic prototypes out of the set;
+  their values fail closed as non-plain/exotic carriers).
+  Verified: `test/review-round12.test.mjs` (5 tests, 0/5 on
+  bbb5d74) + full POC 204/204, site 20/20, build green. Round 12
+  was offline/fake only — no DocumentCore/staging contact after
+  the 429 hard stop; staging seed phase0-007 completion remains
+  UNVERIFIED (gate item 10 partial).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

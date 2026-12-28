@@ -789,3 +789,61 @@ one would be fabrication.
   11 was offline/fake only: no DocumentCore/staging contact after
   the 429 hard stop; staging seed phase0-007 completion remains
   unverified (gate 10 partial).
+
+## 2026-12-28 — Round 12 re-review of bbb5d74 (NOT READY, no P1; POC 199, site 20, build named pass)
+
+- **Finding:** P2-1 `isNotFound` key names unjudged —
+  `tenantMismatch: true`, `quotaExceeded: null`,
+  `meta: {forbidden: true}`, `errors: {quota: ..}` and array-extra
+  foreign keys read as plain absence; status proof came from any
+  status-segment key (`statusId`/`statusAt`/`statusText`/
+  `fooStatus`/`statusFoo` 404) and `responseStatus` numeric proved
+  while the string vetoed. Minors: prose token enumeration
+  (payment/insufficient/billing prose true); scalar entries
+  unbounded (200k props/Map ~364ms, only containers counted);
+  `stack` skipped for plain objects (laundering); legitimate
+  axios/problem-detail/headers shapes fail closed undisclosed as a
+  conscious choice; Function/Promise/Date prototype pollution out
+  of scope.
+- **Category:** authorization/tenancy | contract | performance/
+  bounds | negative testing
+- **Root cause:** round-11 value judging left the key name itself
+  unjudged — a foreign signal moved from the value into the key
+  (with a benign boolean/null) agreed by omission, exactly the
+  Map-key pattern already judged in one container kind but not
+  object/array keys. Status-carrier recognition by segment
+  substring made neighbouring carriers (`statusId`, `fooStatus`)
+  into proof, and the container rule made `responseStatus`
+  numeric/string incoherent. Bounds counted containers, not the
+  scalar entries that dominate cost; `stack` was skipped by key
+  name for every node kind instead of judged.
+- **Pattern audit:** every key-bearing surface in the error graph
+  re-audited — object keys, array extra properties, Map keys (now
+  one `keyVetoes` judge: foreign vocabulary + polarity keys),
+  inherited carriers (already vetoed), symbol keys (already
+  vetoed); status carriers enumerated exactly with neighbours
+  keeping their own id/timestamp/prose vocabularies; prose keys
+  enumerated exactly; entry counting across properties/Map/Set/
+  array elements whole-graph; stack judged on Error and plain
+  object alike (V8 accessor stack read and judged, non-frame lines
+  foreign-scanned); prototype-pollution set extended to
+  Function/Promise/Date/RegExp with the remaining exotic-prototype
+  scope disclosed.
+- **Prevention:** judge names and values as one carrier; proof
+  carriers are exact sets, never segment substrings; bounds count
+  total work (entries/text), not container count; no key name is
+  a skip list. Conscious accepts/fail-closed disclosed in code,
+  README, architecture and invariants: generic prose beside an
+  exact proof; axios/problem-detail/raw-headers shapes and
+  foreign-key-name errors (`deletedAt`, `validationErrors`) thrown
+  until shape-probed; own-name enumeration of a huge object
+  remains runtime O(n) (~0.1s at 200k) though judging stops at the
+  512-entry bound.
+- **Regression test:** `poc/phase0-documentcore/test/review-round12.test.mjs`
+  (5 tests importing only exports that existed on bbb5d74; 0/5
+  before the fix). No assertion weakened; no `src/` or package
+  files touched; synthetic only. Full POC 204/204, site 20/20,
+  `CI=false npm run build` green after. Round 12 was offline/fake
+  only: no DocumentCore/staging contact after the 429 hard stop;
+  staging seed phase0-007 completion remains unverified (gate 10
+  partial).

@@ -215,20 +215,47 @@ export const isNotFound = (error) => {
   // prototype carriers are unjudgeable; an aliased node is REJUDGED
   // under each key context (only a node on the current visiting
   // stack — a true cycle — is not re-entered). Status proof comes
-  // only from a status carrier (a key segment naming status)
-  // carrying numeric 404 or the exact string "404"; 404 anywhere
-  // else vetoes. Narrow key-scoped vocabularies remain for values
-  // that are not error codes by construction: id carriers, content
-  // type, timestamps, HTTP method, URL, error name, and prose
-  // (multi-word) messages/details — prose carrying a foreign token
-  // still vetoes. Scoped fail-closed: a legitimate error carrying an
-  // unprobed single-token value (a server header, a level, a version
-  // number, a retry count) is thrown, never treated as absence,
-  // until a probe evidences that shape. Bounded depth/nodes;
-  // exceeding the bound, a throwing getter, or no status proof is
-  // never absence.
+  // only from a status carrier carrying numeric 404 or the exact
+  // string "404"; 404 anywhere else vetoes. Narrow key-scoped
+  // vocabularies remain for values that are not error codes by
+  // construction: id carriers, content type, timestamps, HTTP
+  // method, URL, error name, and prose (multi-word)
+  // messages/details — prose carrying a foreign token still vetoes.
+  // Scoped fail-closed: a legitimate error carrying an unprobed
+  // single-token value (a server header, a level, a version number,
+  // a retry count) is thrown, never treated as absence, until a
+  // probe evidences that shape. Bounded depth/nodes; exceeding the
+  // bound, a throwing getter, or no status proof is never absence.
+  // Round 12 P2-1: key NAMES are judged too — tenantMismatch:true,
+  // quotaExceeded:null, meta:{forbidden:true}, errors:{quota:..} and
+  // array-extra foreign keys carried benign values and read as
+  // absence because only values were judged. Every object/array/Map
+  // key name is checked against the same foreign vocabulary (plus
+  // polarity keys: found/exists/available/success true, or
+  // missing/absent false, contradict absence). Status proof is an
+  // EXACT carrier set (status/statusCode/status_code/httpStatus/
+  // httpStatusCode/http_status/http_status_code): statusId/
+  // statusAt/statusText/fooStatus/statusFoo/responseStatus 404
+  // never proves and vetoes beside a proof, numeric and string
+  // forms coherent (responseStatus numeric previously proved while
+  // the string vetoed via the container rule). Minors: prose is
+  // only a message/detail/details/title/statusText vocabulary,
+  // foreign prose vocabulary includes payment/insufficient/billing,
+  // and a prose mention of a non-404 status code vetoes (generic
+  // prose beside an exact proof is a conscious accept — human text,
+  // not a carrier); total ENTRIES (scalar properties, Map/Set
+  // entries, array elements) are bounded whole-graph, not only
+  // containers, and scalar/key text length is bounded; stack is
+  // judged, not skipped (non-string stack vetoes; non-frame stack
+  // lines are foreign-scanned, frame lines carry paths like
+  // node:internal, not semantics — plain-object stack laundering
+  // closed). Conscious fail-closed, disclosed: full axios errors
+  // (AxiosError name, ERR_BAD_REQUEST code, raw headers/config),
+  // RFC 9457 problem details (type URI, instance) and raw header
+  // maps (server/date/x-*) are not shape-probed shapes and are
+  // thrown, never treated as absence, until a probe evidences them.
   if (prototypePollutionErrors("error").length > 0) return false;
-  const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate|quota|gone|exceeded|throttl/i;
+  const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate|quota|gone|exceeded|throttl|payment|insufficient|billing|unauthenticated|invalid|deleted|revoked/i;
   const ABSENCE = new Set(["not_found", "not-found", "notfound",
     "notfounderror", "not found"]);
   const CARRIER_SEGMENTS = new Set(["code", "type", "reason", "kind",
@@ -250,9 +277,27 @@ export const isNotFound = (error) => {
     .some((segment) => set.has(segment));
   const isCarrierKey = (key) => hasSegment(key, CARRIER_SEGMENTS);
   const isContainerKey = (key) => hasSegment(key, CONTAINER_SEGMENTS);
-  const isStatusKey = (key) => segments(key).some((segment) =>
-    segment === "status" || segment === "statuscode"
-    || segment === "httpstatus");
+  // Exact status carrier set (round 12): a key merely CONTAINING a
+  // status segment (statusId, fooStatus, responseStatus) is some
+  // other carrier with its own vocabulary, never status proof.
+  const STATUS_KEYS = new Set(["status", "statusCode", "status_code",
+    "httpStatus", "httpStatusCode", "http_status", "http_status_code"]);
+  const isStatusKey = (key) => STATUS_KEYS.has(key);
+  const PROSE_KEYS = new Set(["message", "detail", "details", "title",
+    "statusText"]);
+  const PRESENCE_KEYS = new Set(["found", "exists", "present",
+    "available", "ok", "success"]);
+  const ABSENCE_KEYS = new Set(["missing", "absent"]);
+  // A key NAME carrying foreign vocabulary vetoes whatever benign
+  // value it carries; polarity keys veto on the contradicting
+  // boolean. Applies to object/array-extra/Map keys alike.
+  const keyVetoes = (key, value) => {
+    if (typeof key !== "string" || key.length > 256) return true;
+    if (FOREIGN.test(key)) return true;
+    if (value === true && hasSegment(key, PRESENCE_KEYS)) return true;
+    if (value === false && hasSegment(key, ABSENCE_KEYS)) return true;
+    return false;
+  };
   const isIdKey = (key) => {
     const parts = segments(key);
     return ["id", "uuid", "guid"].includes(parts[parts.length - 1]);
@@ -294,17 +339,29 @@ export const isNotFound = (error) => {
     if (key === "url" || key === "href" || key === "link") {
       return /^https?:\/\/\S+$/.test(value);
     }
-    // Prose (a human message/detail) is not a code; a single token
-    // is code-shaped and unknown single tokens veto wherever they
-    // appear, slash/at forms included (no exemption).
-    return /\s/.test(value.trim()) && !/[_/@]/.test(value);
+    // Prose (a human message/detail) is not a code, but only under
+    // a prose key (round 12): multi-word text under any other key
+    // is unjudged carrier text. A single token is code-shaped and
+    // unknown single tokens veto wherever they appear, slash/at
+    // forms included (no exemption). A prose mention of a non-404
+    // status code is incoherent with the proof and vetoes.
+    return PROSE_KEYS.has(key) && /\s/.test(value.trim())
+      && !/[_/@]/.test(value) && !/\b(?!404\b)\d{3}\b/.test(value);
   };
   const MAX_DEPTH = 8;
   const MAX_NODES = 128;
+  // Total entries bound (round 12 minor): scalar properties, Map/
+  // Set entries and array elements count whole-graph, not only
+  // containers — 200k benign scalar props previously took ~364ms.
+  const MAX_ENTRIES = 512;
+  const MAX_TEXT = 8192;
   let nodes = 0;
+  let entries = 0;
+  const countEntry = () => { entries += 1; return entries <= MAX_ENTRIES; };
   const visiting = new Set();
   const judgeValue = (value, key, depth) => {
     if (typeof value === "string") {
+      if (value.length > MAX_TEXT) return false;
       if (isContainerKey(key)
           && !hasSegment(key, STRING_CONTAINER_SEGMENTS)) return false;
       return stringOk(value, key);
@@ -330,16 +387,51 @@ export const isNotFound = (error) => {
   const walkOwnProperties = (node, depth, keyContext) => {
     if (Object.getOwnPropertySymbols(node).length > 0) return false;
     if (Array.isArray(node)) {
+      if (node.length > MAX_ENTRIES) return false;
       for (let i = 0; i < node.length; i += 1) {
         if (!Object.hasOwn(node, i)) return false; // hole carrier
       }
     }
-    for (const key of Object.getOwnPropertyNames(node)) {
-      if (key === "stack") continue;
+    if (!Array.isArray(node)) {
+      // Bail on enumerable overflow before materializing every own
+      // name; enumerating a huge object's names is itself O(n) in
+      // the runtime (~0.1s at 200k), which no count API avoids.
+      let enumerable = 0;
+      for (const key in node) {
+        if (Object.hasOwn(node, key)) {
+          enumerable += 1;
+          if (enumerable > MAX_ENTRIES) return false;
+        }
+      }
+    }
+    const names = Object.getOwnPropertyNames(node);
+    if (names.length > MAX_ENTRIES) return false;
+    for (const key of names) {
       if (Array.isArray(node) && key === "length") continue;
+      if (!countEntry()) return false;
       const descriptor = Object.getOwnPropertyDescriptor(node, key);
-      if (!descriptor || descriptor.get || descriptor.set) return false;
+      if (!descriptor) return false;
+      if (key === "stack") {
+        // Judged, not skipped (round 12 minor): a non-string stack
+        // or foreign vocabulary on a non-frame line vetoes, on a
+        // plain object exactly as on an Error. Frame lines carry
+        // paths (node:internal/...), not error semantics. A V8
+        // Error stack is an accessor until first read, so the value
+        // is read (materializing it) and judged; a throwing stack
+        // getter is caught by the outer guard and vetoes.
+        const stack = descriptor.get || descriptor.set
+          ? node[key] : descriptor.value;
+        if (typeof stack !== "string" || stack.length > 32_768) {
+          return false;
+        }
+        const judged = stack.split("\n")
+          .filter((line) => !/^\s+at\s/.test(line)).join("\n");
+        if (FOREIGN.test(judged)) return false;
+        continue;
+      }
+      if (descriptor.get || descriptor.set) return false;
       const isIndex = Array.isArray(node) && /^\d+$/.test(key);
+      if (!isIndex && keyVetoes(key, descriptor.value)) return false;
       if (!judgeValue(descriptor.value, isIndex ? keyContext : key,
           depth + 1)) return false;
     }
@@ -353,11 +445,13 @@ export const isNotFound = (error) => {
       nodes += 1;
       if (nodes > MAX_NODES) return false;
       if (node instanceof Map || node instanceof Set) {
+        if (node.size > MAX_ENTRIES) return false;
         for (const entry of node.entries()) {
+          if (!countEntry()) return false;
           if (node instanceof Map) {
             const [entryKey, entryValue] = entry;
             if (typeof entryKey === "string") {
-              if (FOREIGN.test(entryKey)) return false;
+              if (keyVetoes(entryKey, entryValue)) return false;
               if (!judgeValue(entryValue, entryKey, depth + 1)) return false;
             } else if (entryKey && typeof entryKey === "object") {
               if (!walk(entryKey, depth + 1, keyContext)) return false;

@@ -331,6 +331,40 @@ String/Number/Boolean/BigInt/Symbol prototype pollution fails
 closed; explicit undefined in the deep carrier walk is corrupt.
 Regression suite `test/review-round11.test.mjs` (4 tests, 0/4 on
 960d9a4 before the fix; full POC 199/199, site 20/20, build green).
+Round 12 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): `isNotFound` judges key
+NAMES as well as values — foreign-vocabulary object/array-extra/Map
+keys (`tenantMismatch: true`, `quotaExceeded: null`,
+`meta: {forbidden: true}`, `errors: {quota: ..}`) and polarity keys
+(`found/exists/available/success: true`, `missing/absent: false`)
+veto absence whatever benign value they carry. Status proof is an
+exact carrier set (`status`/`statusCode`/`status_code`/`httpStatus`/
+`httpStatusCode`/`http_status`/`http_status_code`, numeric or exact
+`"404"`); `statusId`/`statusAt`/`statusText`/`fooStatus`/
+`statusFoo`/`responseStatus` 404 never proves and vetoes beside a
+proof, numeric/string coherent (those keys still carry their own
+id/timestamp/prose vocabularies). Prose is only a
+message/detail/details/title/statusText vocabulary, foreign prose
+vocabulary includes payment/insufficient/billing, and a prose
+mention of a non-404 status code vetoes; generic prose beside an
+exact proof is a conscious accept (human text, not a carrier).
+Total entries (scalar properties, Map/Set entries, array elements,
+≤512) and scalar/key text length are bounded whole-graph — judging
+stops at the bound, though enumerating a huge object's own names
+remains O(n) in the runtime (~0.1s at 200k). `stack` is judged, not
+skipped: non-string stack vetoes and non-frame stack lines are
+foreign-scanned on plain objects exactly as on Errors (frame lines
+carry paths, not semantics). Conscious fail-closed, disclosed:
+full axios errors, RFC 9457 problem details and raw header maps are
+not shape-probed and are thrown, never treated as absence, until a
+probe evidences them; likewise an error carrying `deletedAt`/
+`validationErrors`-style foreign key names. Function/Promise/Date/
+RegExp prototype pollution joins the fail-closed set (other exotic
+prototypes stay out — values of those types fail closed as
+non-plain/exotic carriers). Regression suite
+`test/review-round12.test.mjs` (5 tests, 0/5 on bbb5d74 before the
+fix; full POC 204/204, site 20/20, build green).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

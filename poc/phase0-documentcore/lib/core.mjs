@@ -123,7 +123,12 @@ export function parseServerStamp(value) {
  * polluted Array/Error/Map/Set prototype likewise. Round 11 minor:
  * the primitive prototypes (String/Number/Boolean/BigInt/Symbol)
  * are carriers too — a polluted String.prototype member is inherited
- * by every judged string value. The standard own members are
+ * by every judged string value. Round 12 minor: Function/Promise/
+ * Date/RegExp prototypes join the set (values of those types can
+ * ride in a judged graph, and pollution there was out of scope);
+ * other exotic prototypes (WeakMap/ArrayBuffer/typed arrays) stay
+ * out of the set — values of those types fail closed as non-plain/
+ * exotic carriers in the judges. The standard own members are
  * hardcoded (capturing them at load would bless pollution that
  * predates import); anything else on those prototypes makes every
  * judged record unjudgeable until removed. Scoped: a future runtime
@@ -169,6 +174,28 @@ const STANDARD_PROTOTYPE_MEMBERS = new Map([
     "toString", "valueOf", Symbol.toStringTag])],
   [Symbol.prototype, new Set(["constructor", "toString", "valueOf",
     "description", Symbol.toStringTag, Symbol.toPrimitive])],
+  [Function.prototype, new Set(["length", "name", "arguments", "caller",
+    "constructor", "apply", "bind", "call", "toString",
+    Symbol.hasInstance])],
+  [Promise.prototype, new Set(["constructor", "then", "catch",
+    "finally", Symbol.toStringTag])],
+  [Date.prototype, new Set(["constructor", "toString", "toDateString",
+    "toTimeString", "toISOString", "toUTCString", "toGMTString",
+    "getDate", "setDate", "getDay", "getFullYear", "setFullYear",
+    "getHours", "setHours", "getMilliseconds", "setMilliseconds",
+    "getMinutes", "setMinutes", "getMonth", "setMonth", "getSeconds",
+    "setSeconds", "getTime", "setTime", "getTimezoneOffset",
+    "getUTCDate", "setUTCDate", "getUTCDay", "getUTCFullYear",
+    "setUTCFullYear", "getUTCHours", "setUTCHours", "getUTCMilliseconds",
+    "setUTCMilliseconds", "getUTCMinutes", "setUTCMinutes",
+    "getUTCMonth", "setUTCMonth", "getUTCSeconds", "setUTCSeconds",
+    "valueOf", "getYear", "setYear", "toJSON", "toLocaleString",
+    "toLocaleDateString", "toLocaleTimeString", Symbol.toPrimitive])],
+  [RegExp.prototype, new Set(["constructor", "exec", "dotAll", "flags",
+    "global", "hasIndices", "ignoreCase", "multiline", "source",
+    "sticky", "unicode", "unicodeSets", "compile", "toString", "test",
+    Symbol.match, Symbol.matchAll, Symbol.replace, Symbol.search,
+    Symbol.split])],
 ]);
 export function prototypePollutionErrors(label) {
   const errors = [];

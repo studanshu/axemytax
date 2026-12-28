@@ -820,6 +820,27 @@ bound to the extraction record, never list membership/self-
 corroboration; primitive-prototype pollution and deep explicit
 undefined failing closed (`test/review-round11.test.mjs`, 4 tests,
 0/4 on `960d9a4`; full POC 199/199, site 20/20, build green).
+Round 12 addressed the re-review of `bbb5d74` offline/fake only (no
+DocumentCore/staging contact after the 429 hard stop, staging seed
+`phase0-007` completion still unverified, gate item 10 partial):
+`isNotFound` judges key names (foreign-vocabulary and polarity keys
+veto whatever benign value they carry, object/array-extra/Map
+alike) and status proof is an exact carrier set
+(`status`/`statusCode`/`status_code`/`httpStatus`/`httpStatusCode`/
+`http_status`/`http_status_code`) — status-segment neighbours
+(`statusId`/`statusText`/`fooStatus`/`responseStatus`) never prove
+and veto beside a proof, numeric/string coherent; prose restricted
+to message/detail/details/title/statusText with
+payment/insufficient/billing foreign vocabulary and non-404 status
+mentions vetoing (generic prose beside an exact proof is a
+conscious accept); total scalar/Map/Set/array entries and text
+length bounded whole-graph (own-name enumeration of a huge object
+remains runtime O(n)); `stack` judged (non-string vetoes, non-frame
+lines foreign-scanned, plain-object laundering closed); axios/
+problem-detail/raw-headers shapes consciously fail closed until
+shape-probed; Function/Promise/Date/RegExp prototype pollution
+fails closed (`test/review-round12.test.mjs`, 5 tests, 0/5 on
+`bbb5d74`; full POC 204/204, site 20/20, build green).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not
