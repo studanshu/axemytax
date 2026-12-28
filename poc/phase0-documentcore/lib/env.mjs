@@ -158,9 +158,12 @@ export async function clients({ requireWorker = false } = {}) {
 // not-found success. It must fail closed everywhere. The real server
 // sends tenant_mismatch WITH status 404 (SDK errorFromResponse maps it
 // to NotFoundError), so a 404 carrying any code other than not_found
-// is not absence (round 4: status-only check returned true for it).
+// is not absence (round 4: status-only check returned true for it;
+// round 5: code-only check returned true for 500/403+not_found).
 export const isNotFound = (error) => {
   const code = error?.code;
+  // 404 AND code-compatible (round 5 P2-6): a 500/403 carrying code
+  // "not_found", or a bare code with no status, is not absence.
   if (code !== undefined && code !== null && code !== "not_found") return false;
-  return error?.status === 404 || error?.statusCode === 404 || code === "not_found";
+  return error?.status === 404 || error?.statusCode === 404;
 };

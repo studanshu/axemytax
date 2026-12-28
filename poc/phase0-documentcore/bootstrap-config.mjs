@@ -41,13 +41,22 @@ async function snapshotUntouched() {
 async function ensure(kind, definition, validateKind) {
   const resource = config[kind];
   let existing = null;
-  try { existing = await resource.get(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS }); }
-  catch (error) {
+  let found = false;
+  try {
+    existing = await resource.get(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
+    found = true;
+  } catch (error) {
     // Plain 404 AFTER per-credential org verification means this config
     // version does not exist yet (discover-first create path, with the
     // created id/version checked below). Tenant mismatch / auth / 5xx
     // are not absence and fail closed via isNotFound's narrow match.
     if (!isNotFound(error)) throw error;
+  }
+  // A get that RESOLVES null/garbage is not absence (round 5 P2-3: it
+  // took the create path and published over unknown state). Only the
+  // narrow 404 above is discover-first absence.
+  if (found && (existing === null || typeof existing !== "object" || Array.isArray(existing))) {
+    throw new Error(`${definition.id}@${configVersion} get returned ${JSON.stringify(existing ?? null)}; failing closed, never create-over-unknown`);
   }
 
   if (existing) {
@@ -67,7 +76,8 @@ async function ensure(kind, definition, validateKind) {
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
-    if (validation?.valid !== true || !Array.isArray(validation?.errors)) {
+    // valid:true WITH errors is a failed validation (round 5 P2-3).
+    if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0) {
       throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation?.errors ?? validation ?? null)}`);
     }
     lock.assertOwned();
@@ -78,6 +88,11 @@ async function ensure(kind, definition, validateKind) {
         || !presentEqual(created?.orgId, authenticatedOrgId) || created?.status !== "draft") {
       throw new Error(`${definition.id}: create returned ${created?.id ?? null}@${created?.version ?? null} org ${created?.orgId ?? null} status ${created?.status ?? null}, not ${definition.id}@${configVersion} in the authenticated org as draft. Nothing published; resolve manually.`);
     }
+    // Created CONTENT is compared, not only identity (round 5 P2-3: a
+    // drifted mapping record was published exit 0).
+    if (!sameConfigContent(kind, definition, created, { expectedOrgId: authenticatedOrgId })) {
+      throw new Error(`drift: ${definition.id}@${configVersion} created record content differs from the desired definition. Nothing published; resolve manually.`);
+    }
   }
   lock.assertOwned();
   const published = await resource.publish(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
@@ -85,6 +100,9 @@ async function ensure(kind, definition, validateKind) {
       || !presentEqual(published?.orgId, authenticatedOrgId)
       || published?.status !== "published") {
     throw new Error(`${definition.id}@${configVersion} publish returned ${published?.id ?? null}@${published?.version ?? null} org ${published?.orgId ?? null} status ${published?.status ?? null}`);
+  }
+  if (!sameConfigContent(kind, definition, published, { expectedOrgId: authenticatedOrgId })) {
+    throw new Error(`drift: ${definition.id}@${configVersion} published record content differs from the desired definition. Resolve manually; published versions are immutable.`);
   }
   return { id: definition.id, version: configVersion, status: "published", action: existing ? "published-identical-draft" : "created-and-published" };
 }

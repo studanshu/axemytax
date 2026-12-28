@@ -334,3 +334,73 @@ one would be fabrication.
   org identity verified live; starter start hit 429
   idempotency-in-flight, resume same-key replay acceptance verified
   live; envelope identity, reconcile, own-pin cleanup, queue empty.
+
+### 2026-12-28 — Independent re-review round 5: deterministic identity never recomputed (Phase 0, PR #7)
+- **Finding:** Named round-4 findings passed; NOT READY narrowly.
+  (P1-1) Persisted intent identity was shape-checked only: keys
+  `OTHER-*`, externalRef.type `other`, sdkVersion `9.9.9`,
+  baseRevisions 999 all passed; resume replayed another operation's
+  start key and persisted its run; an inflated base snapshot bypassed
+  the stale fence and overwrote a newer extracted value. P2s: adoption
+  merge overwrote conflicting record carriers with the envelope
+  (id/full/pipeline disagreement adopted, status disagreement merged);
+  acceptance/envelope extra carriers present-but-wrong agreed
+  (id/runId, nested eff carriers, mappingResult document/run ids,
+  garbage extraction skipped, wrong-org mappingResult on a status
+  envelope, unvalidated/absent envelope kind, absent expectedOrgId
+  disabling org judging); bootstrap created/published content never
+  compared (drifted mapping published exit 0), `valid:true`+errors
+  proceeded, resolved-null get took the create path; status presence
+  not whitelist (acceptance garbage/failed persisted, heartbeat
+  `expired` + result.taskId other completed); upload receipt
+  type/deletedAt/externalRef unjudged; `isNotFound` code-only
+  (500/403+`not_found` true, and a round-4 test asserted it); fake SDK
+  defaults (start documentId echoed from request, workspace
+  truncated/resources defaults, validate-anything) and
+  `truncated:{}` hashing as complete evidence. Minor: canonical
+  Date/symbol-key collapse, marker outcome/appliedRuns and
+  receipts-without-effectiveProcessing unjudged. Round-4 fail-before
+  evidence was import-only for part of the suite.
+- **Category:** idempotency | authorization/tenancy | contract |
+  negative testing
+- **Root cause:** identity that is a pure function of other persisted
+  fields was trusted as stored instead of recomputed; merge/envelope
+  code judged the carriers it knew and ignored the rest, so a
+  present-but-wrong carrier agreed by omission — the same class one
+  level deeper again. Test fixtures themselves seeded hand-made keys
+  and inflated snapshots, encoding the assumption.
+- **Pattern audit:** every persisted-identity field (keys, externalRef,
+  sdk, content hash, derived ids, base snapshot vs application),
+  adoption merge carriers, acceptance/envelope/mapping/extraction/
+  claim/result/server-packet/heartbeat/delete/archive carriers,
+  bootstrap create/publish/validate/get, upload receipt, status
+  surfaces, isNotFound callers, workspace register shape, canonical
+  encoding, marker/receipt coherence, and the fake SDK's defaults.
+  Prior-round fixtures updated to deterministic identity (computed
+  keys, hex content, snapshots derived from the application) rather
+  than weakening assertions; the one stricter assertion
+  (`isNotFound({code:"not_found"})` now false) is the reviewer's.
+- **Prevention:** `deterministicIntentErrors` recomputes intent
+  identity on the one path `pocStateErrors`/`decideStarter` judge
+  through; base snapshot bounded by application revisions in state
+  validation, starter and reconcile; adoption merge only adds absent
+  carriers and poisons disagreement; present-carrier judging +
+  required kind/org + status whitelists in the shared
+  acceptance/envelope/fencing checks; bootstrap content comparison;
+  fake SDK tightened to real shapes (full config records, register
+  shape, judged validate, run-record acceptance identity).
+- **Regression test:** `poc/phase0-documentcore/test/review-round5.test.mjs`
+  (16 tests importing only exports that existed on 4ab6bfa; every
+  sequence failed on that head before the fix — 0/16 — including
+  script-level other-operation start key, adoption carrier conflict,
+  bootstrap drift/validate/get-null, acceptance/upload identity, and
+  heartbeat-expired completion). Staging re-run end-to-end (seed
+  phase0-006, config v6): bootstrap created/published content
+  verified live; upload externalRef required and present on the real
+  receipt; acceptance `waiting`; heartbeat whitelist first failed
+  closed on the real status `running` (added on that evidence, then
+  validate-only + complete succeeded); envelope identity, reconcile
+  applied + duplicate no-op, already-applied; cleanup document
+  soft-deleted and config v6 archived across two invocations (first
+  delete timed out outcome-unknown, second succeeded with
+  already-archived config errors), worker queue empty.

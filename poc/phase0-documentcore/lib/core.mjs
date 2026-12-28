@@ -12,6 +12,19 @@ export const CONFIG_IDS = {
   processingPolicyId: "axemytax-phase0-processing",
 };
 export const PINNED = { documentTypeId: "pan", documentTypeVersion: 1, mappingProfileVersion: 1, processingPolicyVersion: 1 };
+/** The one externalRef type this POC mints; any other type is another
+ * operation's identity, never agreement (round 5 P1-1). */
+export const EXTERNAL_REF_TYPE = "axemytax-phase0-application";
+/** Every run status the POC state machine knows. Presence of a status
+ * string is not identity: garbage/unknown statuses fail closed wherever
+ * a status is judged (round 5 P2-4). */
+export const RUN_STATUSES = ["uploaded", "waiting", "queued", "processing", "mapping",
+  "awaiting-agent", "awaiting-manual-review", "partial", "complete", "failed", "cancelled"];
+/** Statuses a start acceptance may legitimately report as started.
+ * failed/cancelled/partial/awaiting-manual-review are known run states
+ * but never a successful start receipt. */
+export const ACCEPTANCE_STATUSES = ["uploaded", "waiting", "queued", "processing", "mapping",
+  "awaiting-agent", "complete"];
 
 // ---- Absence-as-agreement guards (round 3 class fix) ----
 // Identity is only ever established by a value that is PRESENT on both
@@ -73,8 +86,21 @@ export function canonical(value) {
   if (typeof value === "function" || typeof value === "symbol") {
     throw new TypeError(`canonical: ${typeof value} values have no canonical encoding`);
   }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? `Date(${value.toISOString()})` : "Date(Invalid)";
+  }
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
+    // Symbol keys are invisible to Object.entries: { [Symbol()]: 1 }
+    // previously collapsed into {} agreement. Non-plain objects (Map,
+    // Set, RegExp, class instances) likewise have no entries to encode.
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw new TypeError("canonical: symbol-keyed values have no canonical encoding");
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError("canonical: non-plain objects have no canonical encoding");
+    }
     const entries = Object.entries(value)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, child]) => `${JSON.stringify(key)}:${canonical(child)}`);
@@ -150,6 +176,69 @@ export function readStateFile(file) {
 }
 
 /**
+ * Deterministic intent identity, RECOMPUTED from the intent itself
+ * (round 5 P1-1). Shape checks alone let keys "OTHER-*", an
+ * externalRef.type of "other", sdkVersion "9.9.9" and a non-hash
+ * contentSha256 persist as well-formed intent: resume then replayed
+ * ANOTHER operation's start key and persisted its run. The keys are a
+ * pure function of seed+binding+content+pins, the externalRef type/id
+ * are derived, the SDK version is pinned, and the content hash is a
+ * sha256 hex digest — every one is recomputed/compared here, the one
+ * path pocStateErrors and decideStarter both judge through.
+ */
+function deterministicIntentErrors(intent) {
+  const errors = [];
+  if (typeof intent.contentSha256 !== "string" || !/^[0-9a-f]{64}$/.test(intent.contentSha256)) {
+    errors.push("intent.contentSha256 must be a sha256 hex digest");
+  }
+  if (!presentEqual(intent.sdkVersion, EXPECTED_SDK_VERSION)) {
+    errors.push(`intent.sdkVersion ${JSON.stringify(intent.sdkVersion ?? null)} !== pinned ${EXPECTED_SDK_VERSION}`);
+  }
+  if (isPlainObject(intent.externalRef) && !presentEqual(intent.externalRef.type, EXTERNAL_REF_TYPE)) {
+    errors.push(`intent.externalRef.type ${JSON.stringify(intent.externalRef.type ?? null)} !== ${EXTERNAL_REF_TYPE}`);
+  }
+  const binding = intent.binding;
+  const recomputable = isValidSeed(intent.seed) && isPlainObject(binding)
+    && isNonEmptyString(binding.applicationId) && isNonEmptyString(binding.partnerId)
+    && isNonEmptyString(binding.slot)
+    && isPositiveInt(binding.generation) && isPositiveInt(binding.sequence)
+    && typeof intent.contentSha256 === "string" && intent.contentSha256.trim() !== ""
+    && isCompletePinned(intent.pinned) && isPlainObject(intent.keys);
+  if (recomputable) {
+    for (const operation of ["upload", "start"]) {
+      const expected = idempotencyKey({ operation, seed: intent.seed, ...binding,
+        contentSha256: intent.contentSha256, pinned: intent.pinned });
+      if (!presentEqual(intent.keys[operation], expected)) {
+        errors.push(`intent.keys.${operation} does not recompute from the persisted intent identity (another operation's key)`);
+      }
+    }
+  }
+  return errors;
+}
+/** baseRevisions is a snapshot of the application at intent write: a
+ * snapshot ahead of the application's current field revision cannot
+ * have come from this application and would bypass the stale fence
+ * (round 5 P1-1: base 999 overwrote a newer extracted value). Field
+ * revisions only move forward from the snapshot, so base <= current
+ * for every field in every legitimately persisted state. */
+function baseRevisionSnapshotErrors(binding, application) {
+  const errors = [];
+  if (!isPlainObject(binding) || !isPlainObject(binding.baseRevisions)
+      || !isPlainObject(application) || !Array.isArray(application.partners)) return errors;
+  const partner = application.partners.find(
+    (x) => isPlainObject(x) && x.partnerId === binding.partnerId);
+  if (!partner || !isPlainObject(partner.fields)) return errors;
+  for (const field of PARTNER_FIELDS) {
+    const base = binding.baseRevisions[field];
+    const revision = partner.fields[field]?.revision;
+    if (isNonNegativeInt(base) && isNonNegativeInt(revision) && base > revision) {
+      errors.push(`intent.binding.baseRevisions.${field} ${base} is ahead of the application field revision ${revision} (inflated snapshot bypasses the stale fence)`);
+    }
+  }
+  return errors;
+}
+
+/**
  * Validate the persisted POC state shape before any script acts on it.
  * Corrupt/partial state fails closed with named errors instead of each
  * script discovering a different missing field mid-mutation (absent
@@ -165,9 +254,8 @@ export function pocStateErrors(state) {
   if (!isPlainObject(intent)) { errors.push("state.intent must be an object"); return errors; }
   if (!isValidSeed(intent.seed)) errors.push("intent.seed must be a path-safe non-empty seed");
   if (!isNonEmptyString(intent.orgId)) errors.push("intent.orgId must be a non-empty string (absent org never agrees)");
-  if (!isNonEmptyString(intent.contentSha256)) errors.push("intent.contentSha256 must be a non-empty string");
   if (!isNonEmptyString(intent.baseUrl)) errors.push("intent.baseUrl must be a non-empty string (environment identity)");
-  if (!isNonEmptyString(intent.sdkVersion)) errors.push("intent.sdkVersion must be a non-empty string");
+  errors.push(...deterministicIntentErrors(intent));
   errors.push(...pinnedErrors(intent.pinned).map((e) => `intent.${e}`));
   if (!isPlainObject(intent.externalRef)
       || !isNonEmptyString(intent.externalRef.type) || !isNonEmptyString(intent.externalRef.id)) {
@@ -233,6 +321,18 @@ export function pocStateErrors(state) {
       else if (!presentEqual(partner.generation, binding.generation)) {
         errors.push("state.application partner generation does not match intent.binding.generation");
       }
+      // Application/partner ids are derived from the seed by the
+      // fixture; a state whose ids do not derive from its seed is
+      // another operation's application (round 5 P1-1 class).
+      if (isValidSeed(intent.seed)) {
+        if (!presentEqual(binding.applicationId, `axemytax-phase0-app-${intent.seed}`)) {
+          errors.push("intent.binding.applicationId does not derive from intent.seed");
+        }
+        if (!presentEqual(binding.partnerId, `axemytax-phase0-partner-${intent.seed}`)) {
+          errors.push("intent.binding.partnerId does not derive from intent.seed");
+        }
+      }
+      errors.push(...baseRevisionSnapshotErrors(binding, state.application));
     }
   }
   // Receipts are always persisted ({} at intent write); absent receipts
@@ -244,10 +344,20 @@ export function pocStateErrors(state) {
       errors.push(`receipts.${field} must be a non-empty string when present`);
     }
   }
-  for (const field of ["startStatus", "lastStatus", "finalStatus"]) {
-    if (receipts[field] !== undefined && !isNonEmptyString(receipts[field])) {
-      errors.push(`receipts.${field} must be a non-empty string when present`);
-    }
+  // Status presence is not identity (round 5 P2-4): each receipted
+  // status must be in the whitelist for the state it records.
+  if (receipts.startStatus !== undefined && !ACCEPTANCE_STATUSES.includes(receipts.startStatus)) {
+    errors.push(`receipts.startStatus ${JSON.stringify(receipts.startStatus)} is not a start-acceptance status`);
+  }
+  if (receipts.lastStatus !== undefined && !RUN_STATUSES.includes(receipts.lastStatus)) {
+    errors.push(`receipts.lastStatus ${JSON.stringify(receipts.lastStatus)} is not a known run status`);
+  }
+  if (receipts.finalStatus !== undefined && receipts.finalStatus !== "complete") {
+    errors.push(`receipts.finalStatus ${JSON.stringify(receipts.finalStatus)} is not "complete"`);
+  }
+  if (receipts.recoveredByExternalRef !== undefined
+      && !["outcome-unknown-upload", "outcome-unknown-upload-expired"].includes(receipts.recoveredByExternalRef)) {
+    errors.push("receipts.recoveredByExternalRef is not a recovery action");
   }
   if (receipts.uploadDeduplicated !== undefined && receipts.uploadDeduplicated !== null
       && typeof receipts.uploadDeduplicated !== "boolean") {
@@ -265,14 +375,57 @@ export function pocStateErrors(state) {
   if (receipts.runId !== undefined && receipts.documentId === undefined) {
     errors.push("receipts.runId without receipts.documentId is corrupt state");
   }
+  // A run receipt is only ever persisted with its acceptance identity
+  // (starter, same-key replay and adoption all write runId +
+  // startStatus + effectiveProcessing atomically): a runId without
+  // them is corrupt, never "started" (round 5 minor).
+  if (receipts.runId !== undefined
+      && (receipts.effectiveProcessing === undefined || receipts.startStatus === undefined)) {
+    errors.push("receipts.runId without startStatus/effectiveProcessing acceptance identity is corrupt state");
+  }
+  if (receipts.runId === undefined
+      && (receipts.effectiveProcessing !== undefined || receipts.startStatus !== undefined
+          || receipts.lastStatus !== undefined || receipts.mappingResultId !== undefined
+          || receipts.finalStatus !== undefined)) {
+    errors.push("receipts carry run identity fields without receipts.runId (corrupt state)");
+  }
+  if (receipts.uploadDeduplicated !== undefined && receipts.documentId === undefined) {
+    errors.push("receipts.uploadDeduplicated without receipts.documentId is corrupt state");
+  }
+  if ((receipts.mappingResultId !== undefined) !== (receipts.finalStatus !== undefined)) {
+    errors.push("receipts.mappingResultId and receipts.finalStatus are persisted together or not at all");
+  }
   if (state.appliedMarker !== undefined && state.appliedMarker !== null) {
     if (!isPlainObject(state.appliedMarker) || !isNonEmptyString(state.appliedMarker.runId)) {
       errors.push("appliedMarker must name the applied runId (an empty marker never agrees as applied)");
-    } else if (!presentEqual(state.appliedMarker.runId, receipts.runId)) {
-      errors.push("appliedMarker.runId does not match receipts.runId");
-    } else if (typeof state.appliedMarker.at !== "string" || !Number.isFinite(Date.parse(state.appliedMarker.at))) {
-      errors.push("appliedMarker.at must be a parseable timestamp");
+    } else {
+      if (!presentEqual(state.appliedMarker.runId, receipts.runId)) {
+        errors.push("appliedMarker.runId does not match receipts.runId");
+      }
+      if (typeof state.appliedMarker.at !== "string" || !Number.isFinite(Date.parse(state.appliedMarker.at))) {
+        errors.push("appliedMarker.at must be a parseable timestamp");
+      }
+      // Marker outcome is judged, not merely present (round 5 minor):
+      // reconcile outcomes are applied/quarantined, and the duplicate
+      // delivery probe must have read duplicate.
+      if (!["applied", "quarantined"].includes(state.appliedMarker.outcome)) {
+        errors.push(`appliedMarker.outcome ${JSON.stringify(state.appliedMarker.outcome ?? null)} is not a reconcile outcome`);
+      }
+      if (state.appliedMarker.duplicateOutcome !== "duplicate") {
+        errors.push("appliedMarker.duplicateOutcome is not \"duplicate\"");
+      }
+      if (receipts.mappingResultId === undefined || receipts.finalStatus !== "complete") {
+        errors.push("appliedMarker without mappingResultId/finalStatus complete receipts is corrupt state");
+      }
+      const appliedRuns = isPlainObject(state.application) ? state.application.appliedRuns : null;
+      if (!Array.isArray(appliedRuns) || !appliedRuns.includes(state.appliedMarker.runId)) {
+        errors.push("application.appliedRuns does not contain the appliedMarker runId");
+      }
     }
+  } else if (isNonEmptyString(receipts.runId) && isPlainObject(state.application)
+      && Array.isArray(state.application.appliedRuns)
+      && state.application.appliedRuns.includes(receipts.runId)) {
+    errors.push("application.appliedRuns contains receipts.runId without an appliedMarker (corrupt state)");
   }
   return errors;
 }
@@ -754,6 +907,12 @@ export function reconcile(application, binding, mappingOutput) {
       changes.push({ field, action: `preserved-${current.source}-conflict` });
       continue;
     }
+    if (current.source === "extracted" && equalNormalized(field, current.value, extracted)) {
+      // Re-delivery of the same extracted value (registry-loss replay)
+      // is a no-op, not a stale conflict: the field already holds
+      // exactly what this run extracted.
+      changes.push({ field, action: "confirmed-equal" }); continue;
+    }
     // Per-field snapshot: this field moved since the run started iff its
     // own revision exceeds its own snapshot. A missing snapshot fails
     // closed (conflict), never defaults to another field's revision.
@@ -762,6 +921,17 @@ export function reconcile(application, binding, mappingOutput) {
       blockedByMissingSnapshot = true;
       addConflict(field, "missing-base-revision");
       changes.push({ field, action: "preserved-missing-base-revision-conflict" });
+      continue;
+    }
+    if (base > current.revision) {
+      // A snapshot ahead of the field's current revision cannot have
+      // been taken from this application: it would license overwriting
+      // a newer extracted value by making "moved since snapshot"
+      // unreachable (round 5 P1-1, base 999). Fail closed like a
+      // missing snapshot; slot sequence does not advance.
+      blockedByMissingSnapshot = true;
+      addConflict(field, "base-revision-ahead");
+      changes.push({ field, action: "preserved-base-revision-ahead-conflict" });
       continue;
     }
     if (current.source === "extracted" && current.revision > base) {
@@ -885,9 +1055,26 @@ export function decideStarter(existing, request, { now = Date.now() } = {}) {
   if (!intentIdentityComplete) {
     return { action: "existing-intent-unresolved", note: "persisted intent identity is incomplete/corrupt; stop for manual reconciliation — absent fields never agree with the request" };
   }
+  // Deterministic identity is recomputed, never shape-trusted (round 5
+  // P1-1): another operation's keys, a foreign externalRef type, an
+  // unpinned SDK version, a non-hash content digest, or an inflated
+  // baseRevisions snapshot make this intent unresolved, whatever the
+  // request identity says.
+  const identityErrors = [
+    ...deterministicIntentErrors(intent),
+    ...baseRevisionSnapshotErrors(binding, existing.application),
+  ];
+  if (identityErrors.length) {
+    return { action: "existing-intent-unresolved",
+             note: `persisted intent identity does not recompute (${identityErrors.join("; ")}); stop for manual reconciliation` };
+  }
   const markerValid = isPlainObject(existing.appliedMarker)
     && isNonEmptyString(existing.appliedMarker.runId)
-    && presentEqual(existing.appliedMarker.runId, existing.receipts?.runId);
+    && presentEqual(existing.appliedMarker.runId, existing.receipts?.runId)
+    && (existing.appliedMarker.outcome === undefined
+        || ["applied", "quarantined"].includes(existing.appliedMarker.outcome))
+    && (existing.appliedMarker.duplicateOutcome === undefined
+        || existing.appliedMarker.duplicateOutcome === "duplicate");
   if (existing.appliedMarker !== undefined && existing.appliedMarker !== null && !markerValid) {
     return { action: "existing-intent-unresolved", note: "appliedMarker is corrupt or names a different run than the receipt; stop for manual reconciliation" };
   }
@@ -977,7 +1164,7 @@ export function selectExpiredStartRun(runs, { pinned, documentId, expectedOrgId,
     if (!pinnedComplete || !isNonEmptyString(documentId) || !isNonEmptyString(expectedOrgId)) return false;
     if (!isPlainObject(run)) return false;
     const eff = run.effectiveProcessing;
-    const runIds = [run.id, run.fullProcessingRunId, run.pipelineRunId].filter((v) => v !== undefined && v !== null);
+    const runIds = [run.id, run.fullProcessingRunId, run.pipelineRunId, run.runId].filter((v) => v !== undefined && v !== null);
     if (runIds.length === 0 || runIds.some((v) => !isNonEmptyString(v))) return false;
     if (new Set(runIds).size !== 1) return false; // conflicting id fields: ambiguous identity
     // Known non-terminal/complete statuses only: a garbage status string
@@ -995,9 +1182,17 @@ export function selectExpiredStartRun(runs, { pinned, documentId, expectedOrgId,
       [eff.documentTypeId, run.declaredDocumentTypeId, run.typeResolution?.documentTypeId],
       pinned.documentTypeId)) return false;
     if (!allPresentAgree(
-      [eff.documentTypeVersion, run.documentTypeVersion,
+      [eff.documentTypeVersion, run.documentTypeVersion, run.declaredDocumentTypeVersion,
        run.typeResolution?.documentTypeVersion, run.pinnedVersions?.documentType?.version],
       pinned.documentTypeVersion)) return false;
+    // Every other present carrier must agree too (round 5 P2-2 class):
+    // pinnedVersions id, typeResolution status, nested eff carriers
+    // (judged inside effectiveProcessingErrors).
+    if (run.pinnedVersions?.documentType?.id !== undefined
+        && !presentEqual(run.pinnedVersions.documentType.id, pinned.documentTypeId)) return false;
+    if (run.typeResolution?.status !== undefined
+        && !["declared", "classified"].includes(run.typeResolution.status)) return false;
+    if (effectiveProcessingErrors(eff, pinned).length > 0) return false;
     const createdAt = Date.parse(run.createdAt ?? "");
     if (!Number.isFinite(createdAt) || !Number.isFinite(writtenAt)) return false;
     if (createdAt < writtenAt - CLOCK_SKEW_TOLERANCE_MS) return false;
@@ -1041,6 +1236,24 @@ export function effectiveProcessingErrors(eff, pinned) {
       && !presentEqual(eff.documentTypeVersion, pinned.documentTypeVersion)) {
     errors.push(`effectiveProcessing.documentTypeVersion ${JSON.stringify(eff.documentTypeVersion)} !== pinned ${pinned.documentTypeVersion}`);
   }
+  // Nested carriers, when present, are identity too (round 5 P2-2):
+  // eff.processingPolicy{version:999} beside a correct flat version
+  // previously agreed by being ignored.
+  for (const [field, expectedId, expectedVersion] of [
+    ["processingPolicy", CONFIG_IDS.processingPolicyId, pinned.processingPolicyVersion],
+    ["mappingProfile", CONFIG_IDS.mappingProfileId, pinned.mappingProfileVersion],
+    ["documentType", pinned.documentTypeId, pinned.documentTypeVersion],
+  ]) {
+    const nested = eff[field];
+    if (nested === undefined || nested === null) continue;
+    if (!isPlainObject(nested)) { errors.push(`effectiveProcessing.${field} must be an object when present`); continue; }
+    if (nested.id !== undefined && !presentEqual(nested.id, expectedId)) {
+      errors.push(`effectiveProcessing.${field}.id ${JSON.stringify(nested.id)} !== ${JSON.stringify(expectedId)}`);
+    }
+    if (nested.version !== undefined && !presentEqual(nested.version, expectedVersion)) {
+      errors.push(`effectiveProcessing.${field}.version ${JSON.stringify(nested.version)} !== pinned ${expectedVersion}`);
+    }
+  }
   return errors;
 }
 
@@ -1068,6 +1281,9 @@ const presentFieldErrors = (record, expectedByField, label) => {
 export function verifyStartAcceptance(started, { documentId, pinned, expectedOrgId } = {}) {
   const errors = [];
   if (!isPlainObject(started)) return { valid: false, errors: ["start acceptance absent or corrupt"], runId: null };
+  // expectedOrgId is required: omitting it previously disabled org
+  // judging entirely (round 5 P2-2).
+  if (!isNonEmptyString(expectedOrgId)) errors.push("start acceptance expectedOrgId absent; org identity unjudgeable");
   const runIds = [started.fullProcessingRunId, started.pipelineRunId]
     .filter((v) => v !== undefined && v !== null);
   if (runIds.length === 0 || runIds.some((v) => !isNonEmptyString(v))) {
@@ -1075,7 +1291,13 @@ export function verifyStartAcceptance(started, { documentId, pinned, expectedOrg
   } else if (new Set(runIds).size !== 1) {
     errors.push("start acceptance carries conflicting run id fields");
   }
-  if (!isNonEmptyString(started.status)) errors.push("start acceptance status absent");
+  // Extra id carriers present-but-wrong never agree by being ignored.
+  if (runIds.length && new Set(runIds).size === 1) {
+    errors.push(...presentFieldErrors(started, { id: runIds[0], runId: runIds[0] }, "start acceptance"));
+  }
+  if (!ACCEPTANCE_STATUSES.includes(started.status)) {
+    errors.push(`start acceptance status ${JSON.stringify(started.status ?? null)} is not a start-acceptance status (garbage/failed never persists as started)`);
+  }
   if (!presentEqual(started.documentId, documentId)) {
     errors.push(`start acceptance documentId absent or ${JSON.stringify(started.documentId ?? null)} !== ${JSON.stringify(documentId ?? null)}`);
   }
@@ -1100,16 +1322,28 @@ export function verifyStartAcceptance(started, { documentId, pinned, expectedOrg
  * §7: an empty/all-null output is surfacing, never an applied marker
  * over nothing).
  */
-export function verifyRunEnvelope(envelope, { runId, documentId, pinned, expectedOrgId, kind = "status" } = {}) {
+export function verifyRunEnvelope(envelope, { runId, documentId, pinned, expectedOrgId, kind } = {}) {
   const errors = [];
+  // kind is required and validated: absent kind previously defaulted to
+  // the weaker status check, so a result envelope with an empty mapping
+  // verified as a status envelope (round 5 P2-2). expectedOrgId is
+  // likewise required — omitting it disabled org judging.
+  if (!["status", "result"].includes(kind)) {
+    return { valid: false, errors: [`envelope kind ${JSON.stringify(kind ?? null)} is not "status" or "result"`] };
+  }
   if (!isPlainObject(envelope)) return { valid: false, errors: [`${kind} envelope absent or corrupt`] };
-  if (!isNonEmptyString(envelope.status)) errors.push(`${kind} envelope status absent`);
+  if (!isNonEmptyString(expectedOrgId)) errors.push(`${kind} envelope expectedOrgId absent; org identity unjudgeable`);
+  if (!RUN_STATUSES.includes(envelope.status)) {
+    errors.push(`${kind} envelope status ${JSON.stringify(envelope.status ?? null)} is not a known run status`);
+  }
   if (!presentEqual(envelope.fullProcessingRunId, runId)) {
     errors.push(`${kind} envelope fullProcessingRunId absent or ${JSON.stringify(envelope.fullProcessingRunId ?? null)} !== ${JSON.stringify(runId ?? null)}`);
   }
   if (!presentEqual(envelope.pipelineRunId, runId)) {
     errors.push(`${kind} envelope pipelineRunId absent or ${JSON.stringify(envelope.pipelineRunId ?? null)} !== ${JSON.stringify(runId ?? null)}`);
   }
+  // Extra id carriers present-but-wrong never agree by being ignored.
+  errors.push(...presentFieldErrors(envelope, { id: runId, runId }, `${kind} envelope`));
   if (!presentEqual(envelope.documentId, documentId)) {
     errors.push(`${kind} envelope documentId absent or ${JSON.stringify(envelope.documentId ?? null)} !== ${JSON.stringify(documentId ?? null)}`);
   }
@@ -1118,23 +1352,57 @@ export function verifyRunEnvelope(envelope, { runId, documentId, pinned, expecte
   if (isNonEmptyString(expectedOrgId)) {
     errors.push(...presentFieldErrors(envelope, { orgId: expectedOrgId }, `${kind} envelope`));
   }
+  // mappingResult/extraction carriers are judged in BOTH kinds when
+  // present: a status envelope carrying a wrong-org mappingResult
+  // previously agreed by kind (round 5 P2-2). A result envelope must
+  // additionally carry them complete (mapping required; extraction
+  // absence is a scoped fact — no carrier observed on staging — but a
+  // present extraction must be an object naming this org/document).
+  const mapping = envelope.mappingResult;
+  if (mapping !== undefined && mapping !== null) {
+    if (!isPlainObject(mapping)) errors.push(`${kind} envelope mappingResult must be an object when present`);
+    else {
+      if (mapping.id !== undefined && !isNonEmptyString(mapping.id)) {
+        errors.push(`${kind} mappingResult.id must be a non-empty string when present`);
+      }
+      if (isNonEmptyString(expectedOrgId) && !presentEqual(mapping.orgId, expectedOrgId)) {
+        errors.push(`${kind} mappingResult.orgId absent or ${JSON.stringify(mapping.orgId ?? null)} !== authenticated org`);
+      }
+      if (!presentEqual(mapping.profileId, CONFIG_IDS.mappingProfileId)) {
+        errors.push(`${kind} mappingResult.profileId absent or ${JSON.stringify(mapping.profileId ?? null)} !== ${CONFIG_IDS.mappingProfileId}`);
+      }
+      if (isCompletePinned(pinned) && !presentEqual(mapping.profileVersion, pinned.mappingProfileVersion)) {
+        errors.push(`${kind} mappingResult.profileVersion absent or ${JSON.stringify(mapping.profileVersion ?? null)} !== pinned ${pinned.mappingProfileVersion}`);
+      }
+      errors.push(...presentFieldErrors(mapping, {
+        documentId, runId, fullProcessingRunId: runId, pipelineRunId: runId,
+        mappingProfileId: CONFIG_IDS.mappingProfileId,
+        mappingProfileVersion: isCompletePinned(pinned) ? pinned.mappingProfileVersion : undefined,
+      }, `${kind} mappingResult`));
+      if (mapping.profile !== undefined && mapping.profile !== null) {
+        if (!isPlainObject(mapping.profile)) errors.push(`${kind} mappingResult.profile must be an object when present`);
+        else errors.push(...presentFieldErrors(mapping.profile, {
+          id: CONFIG_IDS.mappingProfileId,
+          version: isCompletePinned(pinned) ? pinned.mappingProfileVersion : undefined,
+        }, `${kind} mappingResult.profile`));
+      }
+    }
+  }
+  if (envelope.extraction !== undefined && envelope.extraction !== null) {
+    if (!isPlainObject(envelope.extraction)) {
+      errors.push(`${kind} envelope extraction must be an object when present (garbage extraction never skips)`);
+    } else if (isNonEmptyString(expectedOrgId)) {
+      errors.push(...presentFieldErrors(envelope.extraction, { orgId: expectedOrgId, documentId }, `${kind} extraction`));
+      errors.push(...presentFieldErrors(envelope.extraction, { runId, fullProcessingRunId: runId, pipelineRunId: runId }, `${kind} extraction`));
+    }
+  }
   if (kind === "result") {
     if (envelope.status !== "complete") {
       errors.push(`result envelope status ${JSON.stringify(envelope.status ?? null)} is not "complete"`);
     }
-    const mapping = envelope.mappingResult;
     if (!isPlainObject(mapping)) errors.push("result envelope mappingResult absent or corrupt");
     else {
       if (!isNonEmptyString(mapping.id)) errors.push("result mappingResult.id absent");
-      if (!presentEqual(mapping.orgId, expectedOrgId)) {
-        errors.push(`result mappingResult.orgId absent or ${JSON.stringify(mapping.orgId ?? null)} !== authenticated org`);
-      }
-      if (!presentEqual(mapping.profileId, CONFIG_IDS.mappingProfileId)) {
-        errors.push(`result mappingResult.profileId absent or ${JSON.stringify(mapping.profileId ?? null)} !== ${CONFIG_IDS.mappingProfileId}`);
-      }
-      if (isCompletePinned(pinned) && !presentEqual(mapping.profileVersion, pinned.mappingProfileVersion)) {
-        errors.push(`result mappingResult.profileVersion absent or ${JSON.stringify(mapping.profileVersion ?? null)} !== pinned ${pinned.mappingProfileVersion}`);
-      }
       if (!isPlainObject(mapping.output)) errors.push("result mappingResult.output absent or corrupt");
       else {
         let values = null;
@@ -1148,9 +1416,6 @@ export function verifyRunEnvelope(envelope, { runId, documentId, pinned, expecte
           }
         }
       }
-    }
-    if (isPlainObject(envelope.extraction) && isNonEmptyString(expectedOrgId)) {
-      errors.push(...presentFieldErrors(envelope.extraction, { orgId: expectedOrgId, documentId }, "result extraction"));
     }
   }
   return { valid: errors.length === 0, errors };
@@ -1166,6 +1431,15 @@ export function verifyCompletionFencing(claim, result) {
   for (const field of ["fencingToken", "inputFingerprint"]) {
     if (typeof claim?.[field] !== "string" || claim[field] === "") errors.push(`claim ${field} missing`);
     else if (result?.[field] !== claim[field]) errors.push(`result ${field} does not match claim`);
+  }
+  // Result identity carriers, when present, must name this claim
+  // (round 5 P2-4: result.taskId of another task completed exit 0).
+  if (isPlainObject(result)) {
+    errors.push(...presentFieldErrors(result, {
+      taskId: claim?.taskId, claimId: claim?.claimId, orgId: claim?.orgId,
+      pipelineRunId: claim?.pipelineRunId, runId: claim?.pipelineRunId,
+      documentId: claim?.packet?.document?.id,
+    }, "result"));
   }
   return { valid: errors.length === 0, errors };
 }
@@ -1240,6 +1514,9 @@ export function verifyServerPacketBinding(state, claim, result, serverPacket, { 
   if (typeof serverOcr !== "string" || serverOcr.trim() === "") errors.push("server packet OCR text missing");
   else if (claim?.packet?.input?.extractedText !== serverOcr) errors.push("local claim packet OCR text does not match server packet OCR text");
   check("packet input documentId", receipts.documentId, serverPacket.input?.document?.documentId);
+  errors.push(...presentFieldErrors(serverPacket, {
+    id: serverPacket.taskId, runId: receipts.runId, documentId: receipts.documentId,
+  }, "server packet"));
   return { valid: errors.length === 0, errors, serverOcrText: typeof serverOcr === "string" ? serverOcr : null };
 }
 
@@ -1319,6 +1596,12 @@ export function verifyClaimBinding(state, claim, { authenticatedOrgId } = {}) {
   if (!presentEqual(claim?.packet?.pinnedVersions?.documentType?.id, intent?.pinned?.documentTypeId)
       || !presentEqual(claim?.packet?.pinnedVersions?.documentType?.version, intent?.pinned?.documentTypeVersion)) {
     errors.push("packet pinned documentType id/version absent or does not match persisted pins");
+  }
+  errors.push(...presentFieldErrors(claim, { documentId: receipts.documentId, runId: receipts.runId }, "claim"));
+  if (isPlainObject(claim?.packet)) {
+    errors.push(...presentFieldErrors(claim.packet, {
+      id: claim.taskId, runId: receipts.runId, documentId: receipts.documentId,
+    }, "claim packet"));
   }
   return { valid: errors.length === 0, errors };
 }
@@ -1478,18 +1761,28 @@ export function workspaceHashExcludingPhase0(workspace) {
   // must positively report not-truncated. Absent/true/non-boolean
   // truncation state is incomplete preflight evidence.
   const truncated = workspace.truncated;
-  const truncationOk = truncated === false
+  // truncated:{} with resources:{} previously hashed as complete
+  // evidence (round 5 P2-6): an empty register proves nothing about
+  // org defaults/bindings. The register must name at least one kind,
+  // and a per-kind truncation object must cover exactly those kinds.
+  const resourceKinds = Object.keys(workspace.resources);
+  const truncationOk = resourceKinds.length > 0 && (truncated === false
     || (isPlainObject(truncated)
-        && Object.values(truncated).every((v) => v === false)
-        && Object.keys(workspace.resources).every((kind) => truncated[kind] === false));
-  if (!truncationOk) throw new TypeError("workspaceHashExcludingPhase0: workspace register truncated or truncation state absent/incomplete; preflight evidence incomplete");
+        && Object.keys(truncated).length === resourceKinds.length
+        && resourceKinds.every((kind) => truncated[kind] === false)));
+  if (!truncationOk) throw new TypeError("workspaceHashExcludingPhase0: workspace register truncated, empty, or truncation state absent/incomplete; preflight evidence incomplete");
   const clone = structuredClone(workspace);
   // defaultPipeline is synthesized per read with fresh timestamps.
   if (isPlainObject(clone.defaultPipeline)) { delete clone.defaultPipeline.createdAt; delete clone.defaultPipeline.updatedAt; }
   for (const [kind, items] of Object.entries(clone.resources)) {
     if (!Array.isArray(items)) throw new TypeError(`workspaceHashExcludingPhase0: resources.${kind} must be an array`);
+    for (const item of items) {
+      if (!isPlainObject(item) || !isNonEmptyString(item.id)) {
+        throw new TypeError(`workspaceHashExcludingPhase0: resources.${kind} entries must carry an id`);
+      }
+    }
     clone.resources[kind] = items
-      .filter((item) => !String(item?.id ?? "").startsWith("axemytax-phase0-"))
+      .filter((item) => !item.id.startsWith("axemytax-phase0-"))
       .map((item) => {
         if (isPlainObject(item) && item.referencedBy !== undefined && !Array.isArray(item.referencedBy)) {
           throw new TypeError(`workspaceHashExcludingPhase0: resources.${kind} referencedBy must be an array when present`);

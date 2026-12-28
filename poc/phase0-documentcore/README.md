@@ -123,7 +123,7 @@ contenders, a holder paused past the stale horizon mid-mutation. A
 crashed holder therefore blocks resume until the silence horizon; that
 is the protocol, not a leak.
 
-Absence-as-agreement rule (rounds 3–4): identity is only ever
+Absence-as-agreement rule (rounds 3–5): identity is only ever
 established by a value present on both sides and equal. Absent
 externalRef/orgId/pins/tokens/lease/receipts, corrupt persisted state
 (NaN/string/absent numbers or shapes), a present-but-corrupt state
@@ -144,6 +144,23 @@ probe 2026-12-28): no envelope-level `orgId` (org lives in
 `mappingResult.orgId`), no `documentTypeVersion` in
 `effectiveProcessing` (adoption compares it via `typeResolution`), no
 `orgId` on the delete response (`id` + parseable `deletedAt` judged).
+Round 5: deterministic intent identity is recomputed, never
+shape-trusted (keys, externalRef type/id, pinned SDK, content hash,
+seed-derived ids, baseRevisions snapshot bounded by the application);
+adoption merge never overwrites a present carrier (disagreement
+poisons the candidate); every present identity carrier on
+acceptance/envelope/mapping/extraction/claim/result is judged, with
+required envelope kind/org and per-surface status whitelists
+(acceptance garbage/failed and heartbeat `expired` fail closed; real
+staging heartbeat status is `running`); bootstrap compares
+created/published content, validation errors fail even with
+`valid:true`, and a resolved-null get fails closed; the upload
+receipt must carry this operation's externalRef (type/deletedAt
+judged); `isNotFound` requires 404 AND a compatible code; the
+workspace register must be non-empty with exact truncation coverage.
+Scoped present-judged carriers (envelope `id`/`runId`, extraction
+absence, delete/archive extra fields) are not verified server
+guarantees.
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

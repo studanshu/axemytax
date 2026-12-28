@@ -118,7 +118,18 @@ try {
   // and a leaseExpiresAt carrier, when present, parseable, in the
   // future, and not materially shorter than the claim lease it extends.
   if (beat?.taskId !== claim.taskId) throw new Error(`heartbeat returned task ${beat?.taskId ?? null}`);
-  if (!isNonEmptyString(beat?.status)) throw new Error("heartbeat returned no status");
+  // Status presence is not identity (round 5 P2-4): an "expired" (or
+  // garbage/failed) heartbeat status completed exit 0. Only a live
+  // claim status proves the fencing token still holds. The real
+  // staging heartbeat status is "running" (observed 2026-12-28 round-5
+  // rerun; the first whitelist without it failed closed there).
+  if (!["running", "claimed", "active", "in-progress", "processing", "leased"].includes(beat?.status)) {
+    throw new Error(`heartbeat returned status ${JSON.stringify(beat?.status ?? null)}, not a live claim status`);
+  }
+  if ((beat.id !== undefined && beat.id !== null && beat.id !== claim.taskId)
+      || (beat.orgId !== undefined && beat.orgId !== null && !presentEqual(beat.orgId, authenticatedOrgId))) {
+    throw new Error("heartbeat returned conflicting id/org carriers");
+  }
   if (beat.leaseExpiresAt !== undefined && beat.leaseExpiresAt !== null) {
     const beatLease = Date.parse(beat.leaseExpiresAt);
     if (!Number.isFinite(beatLease) || beatLease <= Date.now()

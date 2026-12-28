@@ -167,6 +167,40 @@ marked, until the backend repo exists and proves them.
   fails on previous head) + staging rerun seed phase0-005/config v5
   (same-key replay acceptance live-exercised after a 429
   idempotency-in-flight outcome-unknown).
+  Round 5: deterministic intent identity is RECOMPUTED, never
+  shape-trusted (keys from seed+binding+content+pins, externalRef
+  type/id derived, SDK pinned, content sha256 hex, application/partner
+  ids derive from seed, baseRevisions snapshot never ahead of the
+  application field revisions — reconcile also conflicts an ahead
+  snapshot and treats same-value extracted re-delivery as a no-op);
+  adoption merge never overwrites a present carrier (record/envelope
+  id/status/document/effectiveProcessing disagreement poisons the
+  candidate); every present identity carrier on acceptance/envelope/
+  mapping/extraction/claim/result/server-packet is judged, envelope
+  `kind` and `expectedOrgId` are required, statuses are whitelisted
+  per surface (acceptance garbage/failed never persists; heartbeat
+  live-claim statuses only, real staging value `running`); bootstrap
+  compares created/published CONTENT, validation errors fail even with
+  `valid:true`, a resolved-null get fails closed; upload receipt
+  requires externalRef and judges type/deletedAt; `isNotFound`
+  requires 404 AND a compatible code; workspace register must be
+  non-empty with exact per-kind truncation coverage; canonical
+  encoding distinguishes Date and rejects symbol-keyed/non-plain
+  objects; marker outcome/duplicateOutcome/appliedRuns and
+  run-receipt acceptance identity are judged. Enforced:
+  `lib/core.mjs:deterministicIntentErrors/pocStateErrors/decideStarter/
+  reconcile/verifyStartAcceptance/verifyRunEnvelope/
+  verifyCompletionFencing/workspaceHashExcludingPhase0`, all scripts.
+  Verified: `test/review-round5.test.mjs` (16 tests, every sequence
+  fails on previous head 4ab6bfa) + staging rerun seed
+  phase0-006/config v6 (bootstrap created/published content verified
+  against real responses, upload externalRef required and present,
+  heartbeat `running` observed after a fail-closed first attempt,
+  envelope/reconcile applied, cleanup document soft-deleted + config
+  v6 archived across two invocations after a delete timeout, queue
+  empty). Present-judged scoped carriers (envelope `id`/`runId`,
+  extraction absence, delete/archive extra fields) remain scoped
+  facts, not verified server guarantees.
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

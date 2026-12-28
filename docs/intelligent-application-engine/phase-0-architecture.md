@@ -684,6 +684,50 @@ operation unproven), local state file, polling hook disabled (one-off
 manual polling only); expired-adoption branches script-tested against
 the fake SDK, not staging (same-key replay now also live-exercised).
 
+### Rerun after review round 5 (2026-12-28, staging)
+
+Independent re-review of round 4 (NOT READY narrowly: deterministic
+intent identity never recomputed — other-operation keys, foreign
+externalRef type, unpinned SDK, inflated baseRevisions all persisted
+as well-formed; adoption merge erasing conflicting carriers;
+acceptance/envelope extra carriers agreeing present-but-wrong;
+bootstrap created/published content uncompared; status presence
+instead of whitelist; upload receipt identity unjudged; code-only
+`isNotFound`; fake-SDK defaults) was fixed as a class
+(`test/review-round5.test.mjs`, 16 tests importing only pre-existing
+exports, every sequence failing on 4ab6bfa before the fix).
+Deterministic identity is now recomputed on the one judging path,
+adoption merge never overwrites a present carrier, every present
+identity carrier is judged with required envelope kind/org and
+per-surface status whitelists, and bootstrap compares
+created/published content. Staging re-run, seed `phase0-006`, config
+**v6**: bootstrap created+published both configs with created/
+published CONTENT verified against the real responses, use-case count
+0. Starter upload deduplicated
+(`doc_5dd326307bd143aeb14a07179b0a2881`, externalRef required and
+present on the real receipt), start acceptance `waiting` (run
+`run_4c3b6e7e68794ecba69d1b41685b870a`) → `awaiting-agent` (exit 3),
+task `task_198f2cad38cf213208174cb5a09e3c12` claimed, identification
+authored only from packet OCR. The heartbeat status whitelist first
+failed closed on the real staging heartbeat status `running` (added
+on that evidence); validate-only → complete succeeded
+(`sr_b10e4fd7c0eea0e27bcf1d5aa9434846`). Resume → `complete`,
+envelope identity verified, reconciled (populated /
+manual-preserved-conflict / confirmed-preserved-conflict /
+preserved-cleared; duplicate `duplicate`), already-applied on
+re-resume. Cleanup across two invocations: first document delete
+timed out outcome-unknown (config v6 archived), second soft-deleted
+the document (already-archived config errors), worker queue empty.
+Scoped, present-judged only — not verified server guarantees:
+envelope `id`/`runId` carriers, extraction absence, delete/archive
+extra fields, heartbeat live-status spellings other than `running`.
+Limits unchanged: declared type (classification skipped),
+deterministic mapping, synthetic format-valid text-layer PDF,
+interactive-agent worker (unattended operation unproven), local state
+file, polling hook disabled (one-off manual polling only);
+expired-adoption branches script-tested against the fake SDK, not
+staging.
+
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image
 OCR quality, classification stage, AI mapping, manual-review branch

@@ -24,7 +24,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  configDefinitions, decideStarter, PINNED, pinnedFor, pocStateErrors, reconcile,
+  configDefinitions, decideStarter, idempotencyKey, PINNED, pinnedFor, pocStateErrors, reconcile,
   sameConfigContent, selectExpiredStartRun, selectExternalRefMatch, STAGING_BASE_URL,
   verifyRunEnvelope, verifyStartAcceptance,
 } from "../lib/core.mjs";
@@ -88,21 +88,29 @@ test("R4 isNotFound: tenant_mismatch with 404 is authorization, never absence", 
   assert.equal(isNotFound({ status: 404, code: "tenant_mismatch" }), false);
   assert.equal(isNotFound({ status: 404, code: "not_found" }), true);
   assert.equal(isNotFound({ status: 404 }), true);
-  assert.equal(isNotFound({ code: "not_found" }), true);
+  assert.equal(isNotFound({ code: "not_found" }), false); // round 5: 404 AND code-compatible
   assert.equal(isNotFound({ status: 403, code: "forbidden" }), false);
   assert.equal(isNotFound(null), false);
 });
 test("R4 starter: other-org intent fails closed, never already-started", () => {
   const app = sampleApplication("script-test", 1);
+  const binding = { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
+                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1,
+                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } };
   const existing = {
-    intent: { seed: "script-test", orgId: "OTHER-ORG",
-      binding: { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
-                 slot: "partner-pan", generation: 1, sequence: 1 },
-      pinned: pinnedFor(1), contentSha256: "abc" },
+    intent: { seed: "script-test", orgId: "OTHER-ORG", binding,
+      pinned: pinnedFor(1), contentSha256: "a".repeat(64), sdkVersion: "0.18.0",
+      baseUrl: STAGING_BASE_URL,
+      externalRef: { type: "axemytax-phase0-application",
+                     id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
+      keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned: pinnedFor(1) }),
+              start: idempotencyKey({ operation: "start", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned: pinnedFor(1) }) },
+      writtenAt: new Date().toISOString() },
+    application: app,
     receipts: { documentId: "doc-1", runId: "run-1" }, appliedMarker: null,
   };
   const request = { seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1),
-    contentSha256: "abc", orgId: ORG, applicationId: app.applicationId,
+    contentSha256: "a".repeat(64), orgId: ORG, applicationId: app.applicationId,
     partnerId: app.partners[0].partnerId, slot: "partner-pan" };
   assert.equal(decideStarter(existing, request).action, "existing-intent-unresolved");
   assert.equal(decideStarter({ ...existing, intent: { ...existing.intent, orgId: ORG } }, request).action,
@@ -112,11 +120,12 @@ test("R4 starter: other-org intent fails closed, never already-started", () => {
 test("R4 pocStateErrors: receipts absent / binding version mismatch / application:{} are corrupt", () => {
   const app = sampleApplication("s", 1);
   const good = {
-    intent: { seed: "s", orgId: ORG, contentSha256: "abc", pinned: { ...PINNED },
+    intent: { seed: "s", orgId: ORG, contentSha256: "a".repeat(64), pinned: { ...PINNED },
       baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
       externalRef: { type: "axemytax-phase0-application",
                      id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
-      keys: { upload: "k1", start: "k2" },
+      keys: { upload: idempotencyKey({ operation: "upload", seed: "s", applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }),
+              start: idempotencyKey({ operation: "start", seed: "s", applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) },
       binding: { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
                  slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1,
                  baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
@@ -221,18 +230,24 @@ function seedState(dir, state, fake) {
 }
 function stateFor({ pinned, mappingProfileVersion, orgId = ORG } = {}) {
   const app = sampleApplication("script-test", 1);
+  const binding = { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
+                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion,
+                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } };
   return {
-    intent: { seed: "script-test", orgId, contentSha256: "abc", pinned,
+    intent: { seed: "script-test", orgId, contentSha256: "a".repeat(64), pinned,
       baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
       externalRef: { type: "axemytax-phase0-application",
                      id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
-      keys: { upload: "k-up", start: "k-start" },
-      binding: { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
-                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion,
-                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
+      keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned }),
+              start: idempotencyKey({ operation: "start", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned }) },
+      binding,
       writtenAt: new Date().toISOString() },
     application: app,
-    receipts: { documentId: "doc_fake_1", runId: "run_fake_1" },
+    receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent",
+      effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing",
+        processingPolicyVersion: pinned.processingPolicyVersion,
+        mappingProfileId: "axemytax-phase0-pan-to-partner",
+        mappingProfileVersion: pinned.mappingProfileVersion, documentTypeId: "pan" } },
     appliedMarker: null,
   };
 }

@@ -14,7 +14,7 @@ const output = { partner: { panNumber: "aaapz1234c", name: "SYNTHETIC TEST PARTN
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
   generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
-  baseRevisions: { panNumber: 5, name: 5, fatherName: 5, dateOfBirth: 5 }, ...extra,
+  baseRevisions: Object.fromEntries(Object.entries(app.partners[0].fields).map(([f, r]) => [f, r.revision])), ...extra,
 });
 
 test("reconcile: empty populated, manual+confirmed preserved with conflicts, cleared not restored", () => {

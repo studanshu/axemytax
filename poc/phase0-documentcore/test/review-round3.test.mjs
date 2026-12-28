@@ -158,11 +158,12 @@ test("R3-3 env guard: absent org fails; explicit orgIdPending is the only org-le
 test("R3-3 persisted state shape: absent externalRef/orgId/keys/pinned are named errors", () => {
   const goodApp = sampleApplication("s", 1);
   const good = {
-    intent: { seed: "s", orgId: ORG, contentSha256: "abc", pinned: { ...PINNED },
+    intent: { seed: "s", orgId: ORG, contentSha256: "a".repeat(64), pinned: { ...PINNED },
               baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
               externalRef: { type: "axemytax-phase0-application",
                              id: `${goodApp.applicationId}:${goodApp.partners[0].partnerId}:partner-pan:g1:s1` },
-              keys: { upload: "k1", start: "k2" },
+              keys: { upload: idempotencyKey({ operation: "upload", seed: "s", applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }),
+                      start: idempotencyKey({ operation: "start", seed: "s", applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) },
               binding: { applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId,
                          slot: "partner-pan", generation: 1, sequence: 1,
                          mappingProfileVersion: 1,

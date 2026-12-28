@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -92,7 +92,7 @@ const state = {
   intent: {
     seed, binding, keys, contentSha256, pinned, orgId: authenticatedOrgId,
     externalRef: {
-      type: "axemytax-phase0-application",
+      type: EXTERNAL_REF_TYPE,
       id: `${application.applicationId}:${partner.partnerId}:${SLOT}:g${binding.generation}:s${binding.sequence}`,
     },
     sdkVersion, documentCoreCommit, baseUrl, writtenAt: new Date().toISOString(),
@@ -114,14 +114,21 @@ const upload = await consumer.documents.upload(
     metadata: { phase: "axemytax-phase0", synthetic: true } },
   { idempotencyKey: keys.upload, timeoutMs: REQUEST_TIMEOUT_MS },
 );
-// Absent org/id on the upload receipt never agrees: the document must
-// be positively stamped with the authenticated org before we proceed.
-if (!isNonEmptyString(upload?.document?.id) || !presentEqual(upload.document.orgId, authenticatedOrgId)
+// Absent org/id/externalRef on the upload receipt never agrees: the
+// document must be positively stamped with the authenticated org and
+// THIS operation's externalRef before we proceed. A present type must
+// be the pinned document type and a present deletedAt stamp means the
+// receipt names a deleted document (round 5 P2-5: type aadhaar /
+// deletedAt garbage / no externalRef all exited 0).
+const uploadDoc = upload?.document;
+if (!isNonEmptyString(uploadDoc?.id) || !presentEqual(uploadDoc.orgId, authenticatedOrgId)
     || typeof upload?.deduplicated !== "boolean"
-    || (upload.document.externalRef !== undefined && upload.document.externalRef !== null
-        && (!presentEqual(upload.document.externalRef.type, state.intent.externalRef.type)
-            || !presentEqual(upload.document.externalRef.id, state.intent.externalRef.id)))) {
-  throw new Error(`upload receipt missing document id/org stamp/deduplicated flag or externalRef mismatch (org ${upload?.document?.orgId ?? null}, expected ${authenticatedOrgId}); refusing to continue`);
+    || !presentEqual(uploadDoc.externalRef?.type, state.intent.externalRef.type)
+    || !presentEqual(uploadDoc.externalRef?.id, state.intent.externalRef.id)
+    || (uploadDoc.type !== undefined && uploadDoc.type !== null
+        && !presentEqual(uploadDoc.type, pinned.documentTypeId))
+    || (uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null)) {
+  throw new Error(`upload receipt identity unproven (id ${uploadDoc?.id ?? null}, org ${uploadDoc?.orgId ?? null} expected ${authenticatedOrgId}, type ${uploadDoc?.type ?? null}, deletedAt ${uploadDoc?.deletedAt ?? null}, externalRef ${JSON.stringify(uploadDoc?.externalRef ?? null)}); refusing to continue`);
 }
 state.receipts.documentId = upload.document.id;
 state.receipts.uploadDeduplicated = upload.deduplicated;

@@ -125,6 +125,11 @@ try {
         console.error("phase0: externalRef match carries no org stamp or a different org; failing closed for manual reconciliation");
         throw new Exit(5);
       }
+      if (selection.document.type !== undefined && selection.document.type !== null
+          && !presentEqual(selection.document.type, state.intent.pinned.documentTypeId)) {
+        console.error("phase0: externalRef match carries a different document type; failing closed for manual reconciliation");
+        throw new Exit(5);
+      }
       state.receipts.documentId = selection.document.id;
       state.receipts.recoveredByExternalRef = decision.action;
       lock.assertOwned();
@@ -174,9 +179,21 @@ try {
       // Merge that envelope per candidate; a candidate whose envelope
       // cannot be read is unidentifiable and never adopted.
       const runs = [];
+      // A candidate whose envelope cannot be read, disagrees with the
+      // record, or carries conflicting identity is unidentifiable and
+      // never adopted. Merging must never ERASE a conflicting carrier
+      // (round 5 P2-1: record id run_fake_1 / full run_OTHER /
+      // pipeline run_OTHER2 adopted after the merge overwrote both;
+      // a status disagreement merged the same way). Poisoned
+      // candidates keep their record but fail selection's whitelist.
+      const unidentifiable = (run) => ({ ...run, status: "__unidentifiable__" });
       for (const run of rawRuns) {
-        const candidateId = run?.id ?? run?.fullProcessingRunId ?? run?.pipelineRunId;
-        if (!isNonEmptyString(candidateId)) { runs.push(run); continue; }
+        const idCarriers = [run?.id, run?.fullProcessingRunId, run?.pipelineRunId, run?.runId]
+          .filter((v) => v !== undefined && v !== null);
+        const candidateId = idCarriers[0];
+        if (!isNonEmptyString(candidateId) || new Set(idCarriers).size !== 1) {
+          runs.push(run); continue; // selection rejects conflicting/absent ids
+        }
         try {
           const envelope = await consumer.fullProcessing.status(candidateId, { timeoutMs: REQUEST_TIMEOUT_MS });
           // The envelope must positively be THIS candidate run on THIS
@@ -186,12 +203,22 @@ try {
             runId: candidateId, documentId: state.receipts.documentId,
             pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
           });
-          if (!envelopeCheck.valid) { runs.push(run); continue; }
+          if (!envelopeCheck.valid) { runs.push(unidentifiable(run)); continue; }
+          // Record/envelope disagreement on any shared carrier rejects
+          // the candidate; the merge below only ADDS carriers the
+          // record lacks, it never overwrites a present one.
+          const disagrees =
+            (run.status !== undefined && run.status !== null && run.status !== envelope.status)
+            || (run.documentId !== undefined && run.documentId !== null
+                && !presentEqual(run.documentId, envelope.documentId))
+            || (run.effectiveProcessing !== undefined && run.effectiveProcessing !== null
+                && JSON.stringify(run.effectiveProcessing) !== JSON.stringify(envelope.effectiveProcessing));
+          if (disagrees) { runs.push(unidentifiable(run)); continue; }
           runs.push({ ...run,
-            fullProcessingRunId: envelope.fullProcessingRunId,
-            pipelineRunId: envelope.pipelineRunId,
-            effectiveProcessing: envelope.effectiveProcessing });
-        } catch { runs.push(run); }
+            fullProcessingRunId: run.fullProcessingRunId ?? envelope.fullProcessingRunId,
+            pipelineRunId: run.pipelineRunId ?? envelope.pipelineRunId,
+            effectiveProcessing: run.effectiveProcessing ?? envelope.effectiveProcessing });
+        } catch { runs.push(unidentifiable(run)); }
       }
       // Positive identity only, two-sided: every pin present on both
       // sides and equal (documentTypeVersion included), org/document
@@ -207,6 +234,10 @@ try {
         throw new Exit(5);
       }
       state.receipts.runId = selection.run.fullProcessingRunId ?? selection.run.pipelineRunId ?? selection.run.id;
+      // Acceptance identity persists with the run receipt, exactly as
+      // the starter/replay paths write it (pocStateErrors requires it).
+      state.receipts.startStatus = selection.run.status;
+      state.receipts.effectiveProcessing = selection.run.effectiveProcessing;
       state.receipts.recoveredAfterRetentionExpiry = true;
       lock.assertOwned();
       atomicWriteJson(stateFile, state);

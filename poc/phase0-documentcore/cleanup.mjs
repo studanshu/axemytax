@@ -9,8 +9,8 @@
 // defaulted config version).
 import path from "node:path";
 import {
-  acquireLock, atomicWriteJson, CONFIG_IDS, isNonEmptyString, pocStateErrors,
-  presentEqual, readStateFile, stateLockPath,
+  acquireLock, atomicWriteJson, CONFIG_IDS, configDefinitions, isNonEmptyString,
+  pocStateErrors, presentEqual, readStateFile, stateLockPath,
 } from "./lib/core.mjs";
 import { clients, isNotFound, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
@@ -50,7 +50,11 @@ if (isNonEmptyString(state.receipts?.documentId)) {
     // is not proof of soft-deletion.
     if (!presentEqual(deleted?.id, state.receipts.documentId)
         || typeof deleted?.deletedAt !== "string" || !Number.isFinite(Date.parse(deleted.deletedAt))
-        || (deleted?.orgId !== undefined && deleted?.orgId !== null && !presentEqual(deleted.orgId, authenticatedOrgId))) {
+        || (deleted?.orgId !== undefined && deleted?.orgId !== null && !presentEqual(deleted.orgId, authenticatedOrgId))
+        || (deleted?.type !== undefined && deleted?.type !== null && !presentEqual(deleted.type, state.intent.pinned.documentTypeId))
+        || (deleted?.externalRef !== undefined && deleted?.externalRef !== null
+            && (!presentEqual(deleted.externalRef?.type, state.intent.externalRef.type)
+                || !presentEqual(deleted.externalRef?.id, state.intent.externalRef.id)))) {
       report.document = { id: state.receipts.documentId, error: "delete response missing id/deletedAt identity; soft-delete unproven", semantics: "soft-delete attempted" };
       report.leftovers.push(`document ${state.receipts.documentId} may remain`);
     } else {
@@ -81,9 +85,11 @@ for (const [kind, id, configVersion] of [
   try {
     lock.assertOwned();
     const archived = await config[kind].archive(id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
+    const definition = configDefinitions(configVersion)[kind === "mappingProfiles" ? "mappingProfile" : "processingPolicy"];
     if (!presentEqual(archived?.id, id) || !presentEqual(archived?.version, configVersion)
         || !presentEqual(archived?.orgId, authenticatedOrgId)
-        || archived?.status !== "archived") {
+        || archived?.status !== "archived"
+        || (archived?.name !== undefined && archived?.name !== null && !presentEqual(archived.name, definition.name))) {
       report.config.push({ id, version: configVersion, error: `archive response identity/status unproven (${archived?.id ?? null}@${archived?.version ?? null} status ${archived?.status ?? null})` });
       report.leftovers.push(`config ${id}@${configVersion} may remain published`);
     } else {

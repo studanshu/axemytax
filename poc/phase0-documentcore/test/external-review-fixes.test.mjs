@@ -31,7 +31,7 @@ const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTN
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
   generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1, mappingProfileVersion: 1,
-  baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 }, ...extra,
+  baseRevisions: Object.fromEntries(Object.entries(app.partners[0].fields).map(([f, r]) => [f, r.revision])), ...extra,
 });
 
 // ---------- P1-1 lock class ----------
@@ -316,7 +316,7 @@ test("script P1-2/P2 expired outcome-unknown: multi-match externalRef fails clos
     intent: { seed: "script-test", orgId: "document-core-agent-staging",
               baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0", externalRef: ref,
               baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
-              keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
+              keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }), start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) }, pinned: { ...PINNED }, contentSha256: "a".repeat(64),
               binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
     application: sampleApplication("script-test", 1), receipts: {}, appliedMarker: null,
   }));
@@ -335,7 +335,7 @@ test("script P1-2 expired start: unique existing run adopted by lookup, no resub
     intent: { seed: "script-test", orgId: "document-core-agent-staging",
               baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
               externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
-              keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
+              keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }), start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) }, pinned: { ...PINNED }, contentSha256: "a".repeat(64),
               binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
     application: sampleApplication("script-test", 1), receipts: { documentId: "doc_fake_1" }, appliedMarker: null,
   }));

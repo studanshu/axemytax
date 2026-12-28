@@ -43,7 +43,9 @@ const intentFor = (extra = {}) => ({
   seed: "script-test", orgId: "document-core-agent-staging",
   baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
   binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
-  keys: { upload: "k-up", start: "k-start" }, contentSha256: FIXTURE_HASH,
+  keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1) }),
+          start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1) }) },
+  contentSha256: FIXTURE_HASH,
   pinned: pinnedFor(1),
   externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
   writtenAt: new Date().toISOString(), ...extra,
@@ -330,8 +332,9 @@ test("script P1-a starter rerun over expired no-receipt intent: no duplicate upl
 test("script P2 PHASE0_SEQUENCE=2 reprocessing works after applied; blocked while unresolved", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-seq2-"));
   seedState(dir,
-    { intent: intentFor(), application: sampleApplication("script-test", 1),
-      receipts: { documentId: "doc_fake_1", runId: "run_fake_1" }, appliedMarker: { runId: "run_fake_1", at: new Date().toISOString() } },
+    { intent: intentFor(), application: { ...sampleApplication("script-test", 1), appliedRuns: ["run_fake_1"] },
+      receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent", effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1, mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1, documentTypeId: "pan" }, mappingResultId: "map_fake_1", finalStatus: "complete" },
+      appliedMarker: { runId: "run_fake_1", at: new Date().toISOString(), outcome: "applied", duplicateOutcome: "duplicate" } },
     { calls: [], runs: [], config: {}, documents: [] });
   const blocked = await runScript("run-poc.mjs", scriptEnv(dir, { PHASE0_SEQUENCE: "1" }));
   assert.equal(blocked.code, 0); // already-applied, no mutation
@@ -428,7 +431,7 @@ test("script P2 cleanup ownership loss is not swallowed and evidence is not writ
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-cleanup-"));
   seedState(dir,
     { intent: intentFor(), application: sampleApplication("script-test", 1),
-      receipts: { documentId: "doc_fake_1", runId: "run_fake_1" }, appliedMarker: null },
+      receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent", effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1, mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1, documentTypeId: "pan" } }, appliedMarker: null },
     { calls: [], runs: [], config: {}, documents: [{ id: "doc_fake_1" }] });
   const env = scriptEnv(dir, { FAKE_DC_DELETE_DELAY_MS: "6000" });
   const cleanup = runScript("cleanup.mjs", env);
