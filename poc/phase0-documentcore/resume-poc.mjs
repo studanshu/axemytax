@@ -50,17 +50,23 @@ try {
 
   const lookupByExternalRef = async () => {
     const found = [];
+    let blockers = 0;
     let scanned = 0;
     for await (const doc of consumer.documents.iterate({ limit: 50 }, { timeoutMs: 30_000 })) {
       scanned += 1;
       if (scanned > MAX_SCAN) { console.error("phase0: externalRef recovery scan bound reached; stop for manual reconciliation"); throw new Exit(5); }
-      if (presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
-          && presentEqual(doc.externalRef?.id, state.intent.externalRef.id)
-          && isNonEmptyString(doc.id) && (doc.deletedAt === undefined || doc.deletedAt === null)) {
-        found.push(doc);
-        if (found.length > 1) break; // ambiguity established; stop scanning
+      // Any document carrying this externalRef id is a candidate: a
+      // deleted/conflicting/garbage second candidate blocks adoption
+      // exactly like a second live match (round 6 P2-2 class).
+      if (presentEqual(doc.externalRef?.id, state.intent.externalRef.id)) {
+        if (presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
+            && isNonEmptyString(doc.id) && (doc.deletedAt === undefined || doc.deletedAt === null)) {
+          found.push(doc);
+        } else blockers += 1;
+        if (found.length + blockers > 1) break; // ambiguity established; stop scanning
       }
     }
+    if (blockers > 0) return { outcome: "ambiguous", matches: found };
     return selectExternalRefMatch(found, state.intent.externalRef);
   };
 
@@ -76,6 +82,7 @@ try {
         const envelopeCheck = verifyRunEnvelope(envelope, {
           runId: state.receipts.runId, documentId: state.receipts.documentId,
           pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
+          externalRef: state.intent.externalRef,
         });
         if (!envelopeCheck.valid) {
           console.error(JSON.stringify({ outcome: "status-envelope-identity-unproven", errors: envelopeCheck.errors }));
@@ -125,8 +132,10 @@ try {
         console.error("phase0: externalRef match carries no org stamp or a different org; failing closed for manual reconciliation");
         throw new Exit(5);
       }
-      if (selection.document.type !== undefined && selection.document.type !== null
-          && !presentEqual(selection.document.type, state.intent.pinned.documentTypeId)) {
+      if ((Object.hasOwn(selection.document, "type")
+            && !presentEqual(selection.document.type, state.intent.pinned.documentTypeId))
+          || (Object.hasOwn(selection.document, "documentTypeId")
+            && !presentEqual(selection.document.documentTypeId, state.intent.pinned.documentTypeId))) {
         console.error("phase0: externalRef match carries a different document type; failing closed for manual reconciliation");
         throw new Exit(5);
       }
@@ -150,6 +159,7 @@ try {
       // persisted as started.
       const acceptance = verifyStartAcceptance(started, {
         documentId: state.receipts.documentId, pinned, expectedOrgId: authenticatedOrgId,
+        externalRef: state.intent.externalRef,
       });
       if (!acceptance.valid) {
         console.error(JSON.stringify({ outcome: "start-replay-acceptance-identity-unproven", errors: acceptance.errors, note: "stop for manual reconciliation (never a fresh key)" }));
@@ -202,6 +212,7 @@ try {
           const envelopeCheck = verifyRunEnvelope(envelope, {
             runId: candidateId, documentId: state.receipts.documentId,
             pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
+            externalRef: state.intent.externalRef,
           });
           if (!envelopeCheck.valid) { runs.push(unidentifiable(run)); continue; }
           // Record/envelope disagreement on any shared carrier rejects
@@ -228,15 +239,19 @@ try {
         pinned: state.intent.pinned, documentId: state.receipts.documentId,
         expectedOrgId: authenticatedOrgId,
         intentWrittenAt: state.intent.writtenAt,
+        externalRef: state.intent.externalRef,
       });
       if (selection.outcome !== "unique") {
         console.error(`phase0: expired start outcome-unknown: ${selection.candidates.length} positively-identified candidate runs (${selection.outcome}); stop for manual reconciliation (do NOT resubmit)`);
         throw new Exit(5);
       }
       state.receipts.runId = selection.run.fullProcessingRunId ?? selection.run.pipelineRunId ?? selection.run.id;
-      // Acceptance identity persists with the run receipt, exactly as
-      // the starter/replay paths write it (pocStateErrors requires it).
-      state.receipts.startStatus = selection.run.status;
+      // Adoption identity persists with the run receipt in its own
+      // carrier: the status at adoption (partial/awaiting-manual-review
+      // included) is not a start-acceptance status, and writing it as
+      // startStatus made the rerun read corrupt instead of the same
+      // stop (round 6 P2-3).
+      state.receipts.adoptionStatus = selection.run.status;
       state.receipts.effectiveProcessing = selection.run.effectiveProcessing;
       state.receipts.recoveredAfterRetentionExpiry = true;
       lock.assertOwned();
@@ -265,6 +280,7 @@ try {
       const resultCheck = verifyRunEnvelope(result, {
         runId: state.receipts.runId, documentId: state.receipts.documentId,
         pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "result",
+        externalRef: state.intent.externalRef,
       });
       if (!resultCheck.valid) {
         console.error(JSON.stringify({ outcome: "result-envelope-identity-unproven", errors: resultCheck.errors, note: "surfacing, never reconciling an unproven result" }));

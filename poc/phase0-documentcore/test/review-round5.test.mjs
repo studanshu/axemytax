@@ -36,6 +36,7 @@ import {
 } from "../lib/core.mjs";
 import { isNotFound } from "../lib/env.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { workspaceFor } from "./fixtures/valid-state.mjs";
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ORG = "document-core-agent-staging";
@@ -71,7 +72,7 @@ function goodState(extra = {}) {
 const starterRequest = (extra = {}) => {
   const app = sampleApplication("script-test", 1);
   return { seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1),
-    contentSha256: FIXTURE_HASH, orgId: ORG, applicationId: app.applicationId,
+    contentSha256: FIXTURE_HASH, orgId: ORG, baseUrl: STAGING_BASE_URL, applicationId: app.applicationId,
     partnerId: app.partners[0].partnerId, slot: "partner-pan", ...extra };
 };
 
@@ -185,9 +186,8 @@ test("R5 P2-6 workspace truncation shape judged: truncated:{} is incomplete evid
   assert.throws(() => workspaceHashExcludingPhase0(
     { organizationId: "o", truncated: { mappingProfiles: false, extraKind: false },
       resources: { mappingProfiles: [] } }), TypeError);
-  assert.equal(typeof workspaceHashExcludingPhase0(
-    { organizationId: "o", truncated: { mappingProfiles: false },
-      resources: { mappingProfiles: [] } }), "string");
+  // Round 6: only the full real register shape hashes.
+  assert.equal(typeof workspaceHashExcludingPhase0(workspaceFor()), "string");
 });
 
 // ---------- Minor: canonical / marker / receipts-without-eff ----------

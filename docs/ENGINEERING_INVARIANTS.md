@@ -202,6 +202,45 @@ marked, until the backend repo exists and proves them.
   extraction absence, delete/archive extra fields) remain scoped
   facts, not verified server guarantees.
 
+  Round 6: baseRevisions is bound INTO the idempotency-key/intent
+  identity (recomputable hash) — any edit to the snapshot breaks key
+  recomputation, closing the tamper-base-to-current overwrite;
+  known constants are judged in `pocStateErrors` (slot `partner-pan`,
+  pinned `pan@1`, content hash equals the synthetic fixture hash) and
+  locally authored state is strict-key at every level (extra carriers
+  are corrupt); the starter request carries `baseUrl` and a foreign
+  intent baseUrl never reports already-started; adoption uniqueness
+  fails closed — any same-document candidate that is unreadable,
+  conflicting or garbage blocks adoption, and an adopted
+  partial/awaiting-manual-review persists `receipts.adoptionStatus`
+  (judged coherently, rerun reaches the same stop, never corrupt);
+  every present carrier incl. present-null is judged on acceptance/
+  envelope/mapping/extraction/claim/packet/result (type carriers,
+  typeResolution, pinnedVersions kinds, externalRef, run/mapping
+  status agreement, stage identity), with legit nulls scoped to the
+  shape-probed eff fields; `isNotFound` requires every present
+  status carrier to agree on 404; cleanup judges archive CONTENT via
+  `sameConfigContent`, and bootstrap's derived policy views
+  (`stages`/`defaultFallback`) are judged exactly against the
+  definition instead of stripped (a stage-config `provider` object is
+  drift); `decideStarter`/`decideResume` require valid state — one
+  judging path, no weaker decision; the workspace register must match
+  the real 7-kind shape with full entries and positively carry
+  `pan@1 published`; canonical `-0` is distinct from `0`. The fake
+  SDK mirrors the 2026-12-28 shape probe (real register kinds/entries,
+  derived policy views, pending derived from seeded runs, unseeded
+  `getTask` not-found, heartbeat `running`, no type defaults);
+  fake validate remains schema-shape only, not publish-rule parity.
+  Verified: `test/review-round6.test.mjs` (15 tests, 0/15 on 66ea016
+  before the fix) + full POC 140/140, site 20/20. Staging rerun seed
+  phase0-007/config v7 was interrupted: bootstrap created+published
+  v7 content-verified, then starter upload returned 429
+  idempotency-in-flight (outcome-unknown; intent persisted, no
+  receipts) and provider requests stopped for the task — run
+  completion, cleanup and queue-empty are NOT verified for round 6;
+  resume replays the same key. Pre-round-6 state files fail key
+  recomputation by design (manual archive after applied+cleaned).
+
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
 These bind the separate backend repo when it is built; nothing in this

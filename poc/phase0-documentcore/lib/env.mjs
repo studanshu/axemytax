@@ -161,9 +161,12 @@ export async function clients({ requireWorker = false } = {}) {
 // is not absence (round 4: status-only check returned true for it;
 // round 5: code-only check returned true for 500/403+not_found).
 export const isNotFound = (error) => {
-  const code = error?.code;
-  // 404 AND code-compatible (round 5 P2-6): a 500/403 carrying code
-  // "not_found", or a bare code with no status, is not absence.
-  if (code !== undefined && code !== null && code !== "not_found") return false;
-  return error?.status === 404 || error?.statusCode === 404;
+  if (!error || typeof error !== "object") return false;
+  // 404 AND code-compatible (round 5 P2-6), with every present carrier
+  // agreeing (round 6 P2-5): status 404 beside statusCode 500 (or a
+  // present-null code/status) is conflicting evidence, not absence.
+  if (Object.hasOwn(error, "code") && error.code !== "not_found") return false;
+  const carriers = ["status", "statusCode"].filter((f) => Object.hasOwn(error, f));
+  if (carriers.length === 0) return false;
+  return carriers.every((f) => error[f] === 404);
 };

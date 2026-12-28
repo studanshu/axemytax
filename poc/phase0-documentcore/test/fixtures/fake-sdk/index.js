@@ -1,10 +1,16 @@
 // File-backed fake DocumentCore SDK for script-level tests. Tightened to
-// the real-shape standard (rounds 4-5): no absence-agreement defaults — an
-// unseeded server packet stays absent, heartbeat requires a seeded
-// server fencing token, status/result for an unknown run are not-found,
-// and envelopes carry the identity fields the real staging envelope
-// carries (run ids, documentId, effectiveProcessing; mappingResult
-// org/profile). Records every
+// the real-shape standard (rounds 4-6): no absence-agreement defaults —
+// an unseeded/mismatched server packet is not-found, heartbeat requires
+// a seeded server fencing token and reports the real status "running",
+// status/result for an unknown run are not-found, workspace register
+// kinds/entries match the real shape (processingPolicies is not a
+// register kind), documentTypes discovery knows only pan@1, pending is
+// derived from seeded runs, upload/delete document type comes from the
+// input/document never a pan default, and envelopes carry the identity
+// fields the real staging envelope carries. Scope: fake validate is a
+// schema-shape check for the two POC definitions, not publish-rule
+// parity with the server; content identity is bootstrap's comparison.
+// Records every
 // call and resource in FAKE_DC_STATE so tests can assert exactly-once
 // effects across real process crashes/concurrency. Delays apply AFTER
 // recording the resource, reproducing the outcome-unknown crash window
@@ -32,7 +38,21 @@ const configKind = (kind) => ({
     const s = record({ method: `${kind}.create`, id: definition.id });
     const versions = Object.keys(s.config).filter((k) => k.startsWith(`${kind}:${definition.id}@`)).map((k) => Number(k.split("@")[1]));
     const version = (versions.length ? Math.max(...versions) : 0) + 1;
-    s.config[`${kind}:${definition.id}@${version}`] = { ...structuredClone(definition), version, status: "draft", orgId: "document-core-agent-staging" };
+    const stored = { ...structuredClone(definition), version, status: "draft", orgId: "document-core-agent-staging",
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    if (kind === "processingPolicies") {
+      // Server-derived views, as on the real stored record (probe
+      // 2026-12-28): stages object + defaultFallback.
+      stored.stages = {
+        classification: { strategy: definition.classification.strategy,
+                          fallback: structuredClone(definition.classification.fallback) },
+        informationIdentification: { strategy: definition.defaults.extraction.strategy },
+        extraction: { strategy: definition.defaults.extraction.strategy },
+        mapping: { strategy: definition.defaults.mapping.strategy },
+      };
+      stored.defaultFallback = structuredClone(definition.fallbackPolicy);
+    }
+    s.config[`${kind}:${definition.id}@${version}`] = stored;
     save(s);
     if (process.env.FAKE_DC_CREATE_NO_ORG === "1") return { id: definition.id, version, status: "draft" };
     if (process.env.FAKE_DC_CREATE_DRIFT === "1") return { id: definition.id, version, status: "draft", orgId: "document-core-agent-staging", name: "DRIFTED" };
@@ -73,33 +93,92 @@ export class ConfigurationClient {
     if (failAfter !== undefined && s.calls.filter((c) => c.method === "workspace").length > Number(failAfter)) {
       throw Object.assign(new Error("workspace read failed (fake)"), { status: 503 });
     }
-    // Real register shape (round 5 P2-6): per-kind resources +
-    // per-kind truncation state, never truncated/resources defaults.
+    // Real register shape (probe 2026-12-28): exactly seven kinds,
+    // processingPolicies NOT among them, full register entries.
+    const entry = (rec) => ({ id: rec.id, name: rec.name ?? rec.id,
+      ...(rec.description ? { description: rec.description } : {}),
+      version: rec.version, status: rec.status,
+      latestPublishedVersion: rec.status === "draft" ? null : rec.version,
+      createdAt: rec.createdAt ?? "2026-01-01T00:00:00.000Z",
+      updatedAt: rec.updatedAt ?? "2026-01-01T00:00:00.000Z",
+      versions: [{ version: rec.version, status: rec.status,
+        createdAt: rec.createdAt ?? "2026-01-01T00:00:00.000Z",
+        updatedAt: rec.updatedAt ?? "2026-01-01T00:00:00.000Z" }],
+      dependencies: [], referencedBy: [], summary: {} });
     const register = (kind) => Object.entries(s.config)
       .filter(([k]) => k.startsWith(`${kind}:`))
-      .map(([, rec]) => ({ id: rec.id, version: rec.version, status: rec.status }));
+      .map(([, rec]) => entry(rec));
+    const kinds = ["documentTypes", "documentVariants", "examples", "pipelines",
+      "mappingProfiles", "reconciliationProfiles", "useCases"];
     return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging",
-      truncated: { mappingProfiles: false, processingPolicies: false, documentTypes: false },
-      resources: { mappingProfiles: register("mappingProfiles"),
-                   processingPolicies: register("processingPolicies"),
-                   documentTypes: [{ id: "pan", version: 1, status: "published" }] } };
+      truncated: Object.fromEntries(kinds.map((k) => [k, false])),
+      resources: {
+        documentTypes: [entry({ id: "pan", name: "PAN", version: 1, status: "published" })],
+        documentVariants: [], examples: [], pipelines: [],
+        mappingProfiles: register("mappingProfiles"),
+        reconciliationProfiles: [], useCases: [],
+      } };
   }
   async validate(input) {
     record({ method: "validate" });
-    // Judged, never validate-anything (round 5 P2-6).
+    // Schema-shape validation for the two POC definitions (round 6
+    // P2-8: drifted field targets / garbage limits previously
+    // validated). Scope: this is not publish-rule parity — name/
+    // description drift still validates, as on a real schema check;
+    // bootstrap's content comparison is the identity gate.
+    const errors = [];
     const expected = { "mapping-profile": "axemytax-phase0-pan-to-partner",
                        "processing-policy": "axemytax-phase0-processing" };
     if (!expected[input?.kind] || input?.record?.id !== expected[input.kind]) {
-      return { valid: false, errors: ["unknown kind or record id (fake)"] };
+      return { kind: input?.kind ?? null, valid: false, errors: ["unknown kind or record id (fake)"], references: [] };
     }
-    if (input.kind === "mapping-profile" && typeof input.record.fields !== "object") {
-      return { valid: false, errors: ["mapping fields required (fake)"] };
+    const record_ = input.record;
+    if (input.kind === "mapping-profile") {
+      if (record_.documentTypeId !== "pan" || record_.outputType !== "object") {
+        errors.push("mapping documentTypeId/outputType (fake)");
+      }
+      const fields = record_.fields;
+      if (!fields || typeof fields !== "object" || Array.isArray(fields)) errors.push("mapping fields required (fake)");
+      else {
+        for (const field of ["panNumber", "name", "fatherName", "dateOfBirth"]) {
+          const f = fields[field];
+          if (!f || f.targetPath !== `partner.${field}` || f.strategy !== "deterministic"
+              || !Array.isArray(f.sources) || f.sources.length !== 1
+              || f.sources[0].documentTypeId !== "pan" || f.sources[0].fieldPath !== field) {
+            errors.push(`mapping field ${field} shape (fake)`);
+          }
+        }
+        if (Object.keys(fields).some((k) => !["panNumber", "name", "fatherName", "dateOfBirth"].includes(k))) {
+          errors.push("mapping unknown field (fake)");
+        }
+      }
     }
-    if (input.kind === "processing-policy" && !Array.isArray(input.record.routes)) {
-      return { valid: false, errors: ["policy routes required (fake)"] };
+    if (input.kind === "processing-policy") {
+      if (record_.classification?.strategy !== "ai"
+          || record_.defaults?.extraction?.strategy !== "ai"
+          || record_.defaults?.mapping?.strategy !== "deterministic"
+          || record_.fallbackPolicy?.action !== "manual-review"
+          || record_.aiProhibited !== false || record_.allowRuntimeOverrides !== false) {
+        errors.push("policy strategies/fallback/flags (fake)");
+      }
+      if (!Array.isArray(record_.routes) || record_.routes.length !== 1
+          || record_.routes[0].documentTypeId !== "pan"
+          || record_.routes[0].extraction?.strategy !== "ai"
+          || record_.routes[0].mapping?.strategy !== "deterministic"
+          || record_.routes[0].mappingProfileId !== "axemytax-phase0-pan-to-partner"
+          || !Number.isInteger(record_.routes[0].mappingProfileVersion)) {
+        errors.push("policy routes shape (fake)");
+      }
+      if (!record_.limits || !Number.isInteger(record_.limits.maxAttemptsPerStage)
+          || !Number.isInteger(record_.limits.maxAiCalls)) {
+        errors.push("policy limits must be integers (fake)");
+      }
     }
-    if (process.env.FAKE_DC_VALIDATE_ERRORS === "1") return { valid: true, errors: ["fake validation error"] };
-    return { valid: true, errors: [] };
+    // Reviewer sequence: valid:true WITH errors must still fail bootstrap.
+    if (process.env.FAKE_DC_VALIDATE_ERRORS === "1") {
+      return { kind: input.kind, valid: true, errors: ["fake validation error"], references: [] };
+    }
+    return { kind: input.kind, valid: errors.length === 0, errors, references: [] };
   }
 }
 export class ConsumerClient {
@@ -112,14 +191,19 @@ export class ConsumerClient {
         if (!doc) {
           doc = { id: `doc_fake_${s.documents.length + 1}`, idempotencyKey: options.idempotencyKey,
                   orgId: process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging",
-                  type: "pan", deletedAt: null,
+                  // Document type comes from the upload input, never a
+                  // pan default invented by the fake (round 6 P2-8).
+                  ...(input.documentTypeId ?? input.documentType
+                      ? { type: input.documentTypeId ?? input.documentType } : {}),
+                  deletedAt: null,
                   createdAt: new Date().toISOString(),
                   externalRef: { type: input.externalRefType, id: input.externalRefId }, metadata: input.metadata };
           s.documents.push(doc); save(s);
         }
         await delay(Number(process.env.FAKE_DC_UPLOAD_DELAY_MS ?? 0));
         const receiptDoc = process.env.FAKE_DC_UPLOAD_NO_ORG === "1" ? { id: doc.id }
-          : { id: doc.id, orgId: doc.orgId, type: doc.type ?? "pan",
+          : { id: doc.id, orgId: doc.orgId,
+              ...(doc.type !== undefined ? { type: doc.type } : {}),
               deletedAt: doc.deletedAt ?? null, externalRef: structuredClone(doc.externalRef) };
         if (process.env.FAKE_DC_UPLOAD_TYPE) receiptDoc.type = process.env.FAKE_DC_UPLOAD_TYPE;
         if (process.env.FAKE_DC_UPLOAD_DELETED_AT) receiptDoc.deletedAt = process.env.FAKE_DC_UPLOAD_DELETED_AT;
@@ -141,8 +225,10 @@ export class ConsumerClient {
         doc.deletedAt = process.env.FAKE_DC_DELETED_AT ?? new Date().toISOString();
         save(s);
         await delay(Number(process.env.FAKE_DC_DELETE_DELAY_MS ?? 0));
-        return { id, orgId: doc.orgId, type: doc.type ?? "pan",
-                 externalRef: structuredClone(doc.externalRef), deletedAt: doc.deletedAt };
+        return { id, orgId: doc.orgId,
+                 ...(doc.type !== undefined ? { type: doc.type } : {}),
+                 ...(doc.externalRef !== undefined ? { externalRef: structuredClone(doc.externalRef) } : {}),
+                 deletedAt: doc.deletedAt };
       },
       pipelineRuns: async (documentId) => {
         record({ method: "documents.pipelineRuns", documentId });
@@ -153,8 +239,10 @@ export class ConsumerClient {
       documentTypes: {
         get: async (id, version) => {
           record({ method: "consumer.documentTypes.get", id, version });
-          if (process.env.FAKE_DC_TYPE_404 === "1") throw notFound();
-          return { id, version, status: "published",
+          // Discovery knows only pan@1 published; it never echoes the
+          // requested id/version back as published (round 6 P2-8).
+          if (process.env.FAKE_DC_TYPE_404 === "1" || id !== "pan" || version !== 1) throw notFound();
+          return { id: "pan", version: 1, status: "published", name: "PAN",
                    orgId: process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging" };
         },
       },
@@ -167,6 +255,16 @@ export class ConsumerClient {
             || !input?.processingPolicyVersion) {
           throw Object.assign(new Error("start input identity required (fake)"), { status: 400, code: "invalid_request" });
         }
+        // The fake org knows exactly pan@1 and the two POC configs; a
+        // declared aadhaar or foreign profile/policy is rejected, never
+        // minted with a hardcoded typeResolution version (round 6 P2-8).
+        if (input.declaredDocumentTypeId !== "pan"
+            || input.mappingProfileId !== "axemytax-phase0-pan-to-partner"
+            || input.processingPolicyId !== "axemytax-phase0-processing"
+            || !Number.isInteger(input.mappingProfileVersion)
+            || !Number.isInteger(input.processingPolicyVersion)) {
+          throw Object.assign(new Error("start input names unknown type/config (fake)"), { status: 400, code: "invalid_request" });
+        }
         let run = s.runs.find((r) => r.idempotencyKey === options.idempotencyKey);
         if (!run) {
           if (!s.documents.some((d) => d.id === documentId)) throw notFound();
@@ -178,8 +276,34 @@ export class ConsumerClient {
                   createdAt: new Date().toISOString(),
                   status: process.env.FAKE_DC_STATUS ?? "awaiting-agent",
                   effectiveProcessing: { processingPolicyId: input.processingPolicyId, processingPolicyVersion: input.processingPolicyVersion,
-                                         mappingProfileId: input.mappingProfileId, mappingProfileVersion: input.mappingProfileVersion,
-                                         documentTypeId: input.declaredDocumentTypeId } };
+                                         orgPolicy: { id: input.processingPolicyId, version: input.processingPolicyVersion },
+                                         useCasePolicy: null, useCaseId: null, useCaseVersion: null,
+                                         documentTypeId: input.declaredDocumentTypeId, documentVariantId: null,
+                                         persistedOverrides: null, runtimeOverride: null, mappingRunId: null,
+                                         aiProhibited: false, fullProcessing: true,
+                                         limits: { maxAttemptsPerStage: 3, maxAiCalls: 6 },
+                                         phase: 2, revision: 1,
+                                         stages: [
+                                           { stage: "classification", slot: "classification", strategy: "ai", requestedStrategy: "ai",
+                                             providerId: "external-ai-agent", providerVersion: "1",
+                                             provider: { adapter: "external-ai-agent", version: "1" },
+                                             providerKind: "ai", executionStrategy: "worker-pull", workerPool: "document-intelligence",
+                                             source: "org-classification", maxAttempts: 2,
+                                             fallback: [{ action: "manual-review", maxAttempts: 1 }], fallbackUsed: false },
+                                           { stage: "extraction", slot: "informationIdentification", strategy: "ai", requestedStrategy: "ai",
+                                             providerId: "external-ai-agent", providerVersion: "1",
+                                             provider: { adapter: "external-ai-agent", version: "1" },
+                                             providerKind: "ai", executionStrategy: "worker-pull", workerPool: "document-intelligence",
+                                             source: "org-type-route", maxAttempts: 2,
+                                             fallback: [{ action: "manual-review", maxAttempts: 1 }], fallbackUsed: false },
+                                           { stage: "mapping", slot: "mapping", strategy: "deterministic", requestedStrategy: "deterministic",
+                                             providerId: "deterministic", providerVersion: "4",
+                                             provider: { adapter: "deterministic", version: "4" },
+                                             providerKind: "deterministic", executionStrategy: "direct", workerPool: null,
+                                             source: "org-type-route", maxAttempts: 2,
+                                             fallback: [{ action: "manual-review", maxAttempts: 1 }], fallbackUsed: false },
+                                         ],
+                                         mappingProfileId: input.mappingProfileId, mappingProfileVersion: input.mappingProfileVersion } };
           s.runs.push(run); save(s);
         }
         await delay(Number(process.env.FAKE_DC_START_DELAY_MS ?? 0));
@@ -200,7 +324,10 @@ export class ConsumerClient {
         record({ method: "fullProcessing.status", runId });
         const run = load().runs.find((r) => r.id === runId);
         if (!run) throw notFound();
-        const envelope = { status: process.env.FAKE_DC_STATUS ?? run.status,
+        const status = process.env.FAKE_DC_STATUS ?? run.status;
+        const envelope = { status,
+                 runStatus: status === "complete" ? "succeeded" : status === "failed" ? "failed" : "running",
+                 mappingStatus: status,
                  id: run.id, runId: run.id,
                  fullProcessingRunId: run.id, pipelineRunId: run.id,
                  documentId: run.documentId, effectiveProcessing: run.effectiveProcessing };
@@ -215,8 +342,11 @@ export class ConsumerClient {
           id: run.id, runId: run.id,
           fullProcessingRunId: run.id, pipelineRunId: run.id, documentId: run.documentId,
           effectiveProcessing: run.effectiveProcessing,
-          extraction: { orgId: "document-core-agent-staging", documentId: run.documentId, runId: run.id },
-          mappingResult: { id: "map_fake_1", orgId: "document-core-agent-staging",
+          extraction: { id: "ext_fake_1", orgId: "document-core-agent-staging", documentId: run.documentId,
+            pipelineRunId: run.id, resolutionStatus: "complete",
+            classification: { documentTypeId: "pan", documentTypeVersion: 1, provenance: "supplied" } },
+          mappingResult: { id: "map_fake_1", orgId: "document-core-agent-staging", status: "complete",
+            input: { extractionIds: ["ext_fake_1"] },
             documentId: run.documentId, runId: run.id,
             profileId: run.effectiveProcessing.mappingProfileId,
             profileVersion: run.effectiveProcessing.mappingProfileVersion,
@@ -237,15 +367,22 @@ export class ConsumerClient {
 
 export class AgentClient {
   constructor() {}
-  async pending() { record({ method: "worker.pending" }); return { pending: 0, byStage: {} }; }
+  async pending() {
+    record({ method: "worker.pending" });
+    // Derived from seeded runs, never a hardcoded 0 (round 6 P2-8).
+    const pending = load().runs.filter((r) => r.status === "awaiting-agent").length;
+    return { pending, byStage: pending ? { "information-identification": pending } : {} };
+  }
   async getTask(taskId) {
     record({ method: "worker.getTask", taskId });
     const s = load();
     // Tests seed the exact server-issued packet (s.serverPacket); the
     // worker-org env override simulates a credential from another org.
-    const packet = structuredClone(s.serverPacket ?? {});
-    // No absence defaults: unseeded packet fields stay absent. The
-    // worker-org override simulates a credential from another org.
+    // Unseeded or mismatched packet is not-found, never {} agreement
+    // (round 6 P2-8). The worker-org override simulates a credential
+    // from another org.
+    if (!s.serverPacket || s.serverPacket.taskId !== taskId) throw notFound();
+    const packet = structuredClone(s.serverPacket);
     if (process.env.FAKE_DC_WORKER_ORG) packet.orgId = process.env.FAKE_DC_WORKER_ORG;
     return packet;
   }
@@ -260,7 +397,7 @@ export class AgentClient {
         || claimed?.fencingToken !== s.serverFencingToken) {
       throw Object.assign(new Error("lease lost: fencing token stale (fake)"), { status: 409, code: "lease_lost" });
     }
-    return { taskId: claimed?.taskId, status: process.env.FAKE_DC_HEARTBEAT_STATUS ?? "claimed",
+    return { taskId: claimed?.taskId, status: process.env.FAKE_DC_HEARTBEAT_STATUS ?? "running",
              leaseExpiresAt: new Date(Date.now() + (leaseMs ?? 300_000)).toISOString() };
   }
 }

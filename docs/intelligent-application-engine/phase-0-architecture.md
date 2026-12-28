@@ -728,6 +728,36 @@ file, polling hook disabled (one-off manual polling only);
 expired-adoption branches script-tested against the fake SDK, not
 staging.
 
+### Review round 6 (2026-12-28, staging interrupted)
+
+Independent re-review of round 5 (NOT READY: `baseRevisions` not bound
+into key identity — tampering the snapshot to current revisions let a
+stale run overwrite newer extracted values; known constants and extra
+carriers unjudged, foreign intent `baseUrl` already-started;
+unidentifiable second adoption candidate not blocking; adopted
+partial/manual-review persisting a validator-rejected status; every
+carrier false in real shape and present-null treated as absent;
+conflicting `isNotFound` carriers; cleanup archive content unjudged
+and bootstrap stripping derived views wholesale; decisions weaker
+than state validation; fake SDK overstated) was fixed as a class
+(`test/review-round6.test.mjs`, 15 tests, 0/15 on 66ea016 before the
+fix; full POC 140/140, site 20/20). Two prior assertions were
+strengthened per the reviewer, not weakened: valid+unpinned-second
+adoption is now ambiguous, and fake `getTask` unseeded is not-found
+instead of `{}`. Staging rerun seed `phase0-007`, config **v7**:
+bootstrap created+published both configs content-verified against the
+real responses; the starter then failed closed on the pre-round-6
+phase0-006 state (old keys no longer recompute — archived manually
+after verifying applied+cleaned), and the fresh upload returned 429
+idempotency-in-flight (outcome-unknown, intent persisted, no
+receipts). Provider requests stopped for the task at the 429, so run
+completion, identification, reconcile, cleanup and queue-empty are
+unverified for round 6; a later resume replays the same upload key.
+Limits unchanged: declared type, deterministic mapping, synthetic
+text-layer PDF, interactive worker, polling hook disabled;
+expired-adoption branches script-tested against the fake SDK, not
+staging; fake validate is schema-shape only.
+
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image
 OCR quality, classification stage, AI mapping, manual-review branch

@@ -30,6 +30,7 @@ import {
   verifyCompletionFencing,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { BASE_REVISIONS, effFor, goodState, runReceipts, appliedState } from "./fixtures/valid-state.mjs";
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
@@ -43,40 +44,41 @@ const intentFor = (extra = {}) => ({
   seed: "script-test", orgId: "document-core-agent-staging",
   baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
   binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
-  keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1) }),
-          start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1) }) },
+  keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1), baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }),
+          start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: FIXTURE_HASH, pinned: pinnedFor(1), baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }) },
   contentSha256: FIXTURE_HASH,
   pinned: pinnedFor(1),
   externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
   writtenAt: new Date().toISOString(), ...extra,
 });
 const starterRequest = (extra = {}) => ({ seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1), contentSha256: FIXTURE_HASH,
-  orgId: "document-core-agent-staging", applicationId: "axemytax-phase0-app-script-test",
+  orgId: "document-core-agent-staging", baseUrl: "https://document-core-api-601209013010.asia-south1.run.app",
+  applicationId: "axemytax-phase0-app-script-test",
   partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", ...extra });
 
 // ---------- P1-a starter retention awareness ----------
 test("P1-a decideStarter: existing intent any receipts state -> recover, never overwrite", () => {
-  const expired = { intent: intentFor({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() }), receipts: {}, appliedMarker: null };
+  const expired = goodState({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
   const d = decideStarter(expired, starterRequest());
   assert.equal(d.action, "recover-existing-intent");
   assert.equal(d.resumeAction, "outcome-unknown-upload-expired");
-  const fresh = { intent: intentFor(), receipts: {}, appliedMarker: null };
+  const fresh = goodState();
   assert.equal(decideStarter(fresh, starterRequest()).action, "recover-existing-intent");
-  const withDoc = { intent: intentFor(), receipts: { documentId: "doc-1" }, appliedMarker: null };
+  const withDoc = goodState({ receipts: { documentId: "doc-1" } });
   assert.equal(decideStarter(withDoc, starterRequest()).action, "recover-existing-intent");
-  const withRun = { intent: intentFor(), receipts: { documentId: "doc-1", runId: "run-1" }, appliedMarker: null };
+  const withRun = goodState({ receipts: runReceipts() });
   assert.equal(decideStarter(withRun, starterRequest()).action, "already-started");
   assert.equal(decideStarter(null, starterRequest()).action, "fresh");
   assert.equal(decideStarter({ receipts: {} }, starterRequest()).action, "existing-intent-unresolved"); // present-but-intent-less state is corrupt, never fresh (round 3)
 });
 test("P1-a/P2 decideStarter: identity mismatch unresolved fails closed; applied + new sequence reprocesses", () => {
-  const unresolved = { intent: intentFor(), receipts: {}, appliedMarker: null };
+  const unresolved = goodState();
   for (const req of [starterRequest({ seed: "other" }), starterRequest({ generation: 2 }),
                      starterRequest({ sequence: 2 }), starterRequest({ pinned: pinnedFor(2) }),
                      starterRequest({ contentSha256: "different" })]) {
     assert.equal(decideStarter(unresolved, req).action, "existing-intent-unresolved", JSON.stringify(req));
   }
-  const applied = { intent: intentFor(), receipts: { documentId: "doc-1", runId: "run-1" }, appliedMarker: { runId: "run-1" } };
+  const applied = appliedState();
   assert.equal(decideStarter(applied, starterRequest()).action, "already-applied");
   assert.equal(decideStarter(applied, starterRequest({ sequence: 2 })).action, "archive-and-fresh");
   assert.equal(decideStarter(applied, starterRequest({ generation: 2, sequence: 2 })).action, "archive-and-fresh");
@@ -92,9 +94,7 @@ const runFor = (extra = {}) => ({
   declaredDocumentTypeId: "pan",
   typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
   createdAt: new Date(Date.now() + 1000).toISOString(),
-  effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
-                         mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
-                         documentTypeId: "pan" },
+  effectiveProcessing: effFor(),
   ...extra,
 });
 const adoptCtx = () => ({ pinned: pinnedFor(1), documentId: "doc-1", expectedOrgId: "document-core-agent-staging", intentWrittenAt: new Date().toISOString() });
@@ -118,8 +118,9 @@ test("P1-b expired-start adoption requires positive pin/type/document/created id
   assert.equal(selectExpiredStartRun([noCreated], adoptCtx()).outcome, "not-found");
   assert.equal(selectExpiredStartRun([runFor({ status: "failed" })], adoptCtx()).outcome, "not-found");
   assert.equal(selectExpiredStartRun([runFor(), runFor({ id: "run-2" })], adoptCtx()).outcome, "ambiguous");
-  // One positively-identified run plus an unrelated unpinned run: unique.
-  assert.equal(selectExpiredStartRun([runFor(), { id: "run-x", status: "processing" }], adoptCtx()).outcome, "unique");
+  // Round 6 strengthening: an unidentifiable second candidate on the same
+  // document blocks adoption (was "unique" before round 6).
+  assert.equal(selectExpiredStartRun([runFor(), { id: "run-x", status: "processing" }], adoptCtx()).outcome, "ambiguous");
 });
 
 // ---------- P1-c fencing tokens present + equal ----------
@@ -181,11 +182,11 @@ test("P1-d concurrent takeover of aged empty lock: exactly one winner", async ()
 
 // ---------- P2 unit probes ----------
 test("P2 future writtenAt (clock skew) resolves by lookup, never replay", () => {
-  const future = { intent: { writtenAt: new Date(Date.now() + 3600_000).toISOString() }, receipts: { documentId: "d" } };
+  const future = goodState({ writtenAt: new Date(Date.now() + 3600_000).toISOString(), receipts: { documentId: "doc-1" } });
   assert.equal(decideResume(future, null).action, "outcome-unknown-start-expired");
-  const futureUpload = { intent: { writtenAt: new Date(Date.now() + 3600_000).toISOString() }, receipts: {} };
+  const futureUpload = goodState({ writtenAt: new Date(Date.now() + 3600_000).toISOString() });
   assert.equal(decideResume(futureUpload, null).action, "outcome-unknown-upload-expired");
-  const slight = { intent: { writtenAt: new Date(Date.now() + 1000).toISOString() }, receipts: { documentId: "d" } };
+  const slight = goodState({ writtenAt: new Date(Date.now() + 1000).toISOString(), receipts: { documentId: "doc-1" } });
   assert.equal(decideResume(slight, null).action, "outcome-unknown-start"); // within skew tolerance
 });
 test("P2 reconcile validation: NaN baseRevision, unknown source, generation/sequence >= 1", () => {
@@ -243,7 +244,7 @@ test("P2 evidence: contradictory candidates, confidence 0/missing, single-letter
   assert.equal(validateIdentification(singleLetter, ocr).valid, false);
 });
 test("P2 idempotency key: pinned object key order does not change the key", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc" };
+  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", baseRevisions: { ...BASE_REVISIONS } };
   const a = idempotencyKey({ ...base, pinned: { documentTypeId: "pan", mappingProfileVersion: 1, processingPolicyVersion: 1, documentTypeVersion: 1 } });
   const b = idempotencyKey({ ...base, pinned: { processingPolicyVersion: 1, documentTypeVersion: 1, mappingProfileVersion: 1, documentTypeId: "pan" } });
   assert.equal(a, b);
@@ -304,18 +305,16 @@ const waitFor = async (predicate, timeoutMs = 10_000) => {
 
 test("script P1-a starter rerun over expired no-receipt intent: no duplicate upload, state untouched, resume recovers", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-starter-"));
-  const intent = intentFor({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
+  const state = goodState({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
+  const intent = state.intent;
   // The upload DID commit server-side before the crash; no receipt locally.
-  seedState(dir,
-    { intent, application: sampleApplication("script-test", 1), receipts: {}, appliedMarker: null },
+  seedState(dir, state,
     { calls: [], config: {}, documents: [{ id: "doc_fake_1", orgId: "document-core-agent-staging", externalRef: intent.externalRef }],
       runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
                declaredDocumentTypeId: "pan",
                typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
                createdAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS).toISOString(),
-               effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
-                                      mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
-                                      documentTypeId: "pan" } }] });
+               effectiveProcessing: effFor() }] });
   const before = readFileSync(path.join(dir, ".local/state.json"), "utf8");
   const starter = await runScript("run-poc.mjs", scriptEnv(dir));
   assert.notEqual(starter.code, 0, starter.stdout + starter.stderr);
@@ -332,9 +331,9 @@ test("script P1-a starter rerun over expired no-receipt intent: no duplicate upl
 test("script P2 PHASE0_SEQUENCE=2 reprocessing works after applied; blocked while unresolved", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-seq2-"));
   seedState(dir,
-    { intent: intentFor(), application: { ...sampleApplication("script-test", 1), appliedRuns: ["run_fake_1"] },
-      receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent", effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1, mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1, documentTypeId: "pan" }, mappingResultId: "map_fake_1", finalStatus: "complete" },
-      appliedMarker: { runId: "run_fake_1", at: new Date().toISOString(), outcome: "applied", duplicateOutcome: "duplicate" } },
+    appliedState({ receipts: runReceipts({ documentId: "doc_fake_1", runId: "run_fake_1",
+        mappingResultId: "map_fake_1", finalStatus: "complete" }),
+      appliedMarker: { runId: "run_fake_1", at: new Date().toISOString(), outcome: "applied", duplicateOutcome: "duplicate" } }),
     { calls: [], runs: [], config: {}, documents: [] });
   const blocked = await runScript("run-poc.mjs", scriptEnv(dir, { PHASE0_SEQUENCE: "1" }));
   assert.equal(blocked.code, 0); // already-applied, no mutation
@@ -352,9 +351,10 @@ test("script P2 PHASE0_SEQUENCE=2 reprocessing works after applied; blocked whil
 });
 test("script P1-b expired start with unrelated unpinned run: not adopted, no resubmission", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-nopin-"));
-  const intent = intentFor({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
-  seedState(dir,
-    { intent, application: sampleApplication("script-test", 1), receipts: { documentId: "doc_fake_1" }, appliedMarker: null },
+  const state = goodState({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString(),
+                            receipts: { documentId: "doc_fake_1" } });
+  const intent = state.intent;
+  seedState(dir, state,
     { calls: [], config: {}, documents: [{ id: "doc_fake_1", externalRef: intent.externalRef }],
       runs: [{ id: "run_someone_else", documentId: "doc_fake_1", status: "awaiting-agent" }] });
   const resumed = await runScript("resume-poc.mjs", scriptEnv(dir));
@@ -430,8 +430,7 @@ test("script P2 bootstrap preflight workspace-read failure fails closed before a
 test("script P2 cleanup ownership loss is not swallowed and evidence is not written", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-cleanup-"));
   seedState(dir,
-    { intent: intentFor(), application: sampleApplication("script-test", 1),
-      receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent", effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1, mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1, documentTypeId: "pan" } }, appliedMarker: null },
+    goodState({ receipts: runReceipts({ documentId: "doc_fake_1", runId: "run_fake_1" }) }),
     { calls: [], runs: [], config: {}, documents: [{ id: "doc_fake_1" }] });
   const env = scriptEnv(dir, { FAKE_DC_DELETE_DELAY_MS: "6000" });
   const cleanup = runScript("cleanup.mjs", env);

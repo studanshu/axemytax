@@ -9,6 +9,7 @@ import {
   normalizeValue, reconcile, syntheticPdf, validateIdentification, sha256,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { BASE_REVISIONS, goodState, runReceipts, appliedState } from "./fixtures/valid-state.mjs";
 
 const output = { partner: { panNumber: "aaapz1234c", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
@@ -82,7 +83,7 @@ test("normalization: PAN case/spacing, DOB formats, name whitespace", () => {
 });
 
 test("idempotency keys: deterministic, namespaced, bound to content", () => {
-  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED };
+  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED, baseRevisions: { ...BASE_REVISIONS } };
   assert.equal(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "start", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base, contentSha256: "xyz" }));
@@ -112,18 +113,18 @@ test("concurrent resumer lock fails closed; stale lock steals once", () => {
 });
 
 test("crash-point resume decisions: outcome-unknown never fresh key", () => {
-  const intent = { intent: { seed: "s", writtenAt: new Date().toISOString() }, receipts: {} };
+  const intent = goodState();
   assert.equal(decideResume(intent, null).action, "outcome-unknown-upload");
   assert.match(decideResume(intent, null).note, /never re-upload under a fresh key/);
-  const uploaded = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d" } };
+  const uploaded = goodState({ receipts: { documentId: "doc-1" } });
   assert.equal(decideResume(uploaded, null).action, "outcome-unknown-start");
   assert.match(decideResume(uploaded, null).note, /same deterministic/);
-  const started = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d", runId: "r" } };
+  const started = goodState({ receipts: runReceipts() });
   assert.equal(decideResume(started, "awaiting-agent").action, "manual-poll");
   assert.equal(decideResume(started, "awaiting-manual-review").action, "stop-manual-review");
   assert.equal(decideResume(started, "complete").action, "fetch-result-reconcile");
   assert.equal(decideResume(started, "failed").action, "stop-terminal");
-  assert.equal(decideResume({ ...started, appliedMarker: { runId: "r" } }, "complete").action, "already-applied");
+  assert.equal(decideResume(appliedState(), "complete").action, "already-applied");
 });
 
 test("write-ahead intent precedes network (simulated ordering)", async () => {

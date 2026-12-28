@@ -31,6 +31,7 @@ import {
   workspaceHashExcludingPhase0,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { BASE_REVISIONS, goodState, runReceipts } from "./fixtures/valid-state.mjs";
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ORG = "document-core-agent-staging";
@@ -156,21 +157,7 @@ test("R3-3 env guard: absent org fails; explicit orgIdPending is the only org-le
   assert.equal(assertStagingEnvironment({ baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0", orgId: ORG }).ok, true);
 });
 test("R3-3 persisted state shape: absent externalRef/orgId/keys/pinned are named errors", () => {
-  const goodApp = sampleApplication("s", 1);
-  const good = {
-    intent: { seed: "s", orgId: ORG, contentSha256: "a".repeat(64), pinned: { ...PINNED },
-              baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
-              externalRef: { type: "axemytax-phase0-application",
-                             id: `${goodApp.applicationId}:${goodApp.partners[0].partnerId}:partner-pan:g1:s1` },
-              keys: { upload: idempotencyKey({ operation: "upload", seed: "s", applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }),
-                      start: idempotencyKey({ operation: "start", seed: "s", applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) },
-              binding: { applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId,
-                         slot: "partner-pan", generation: 1, sequence: 1,
-                         mappingProfileVersion: 1,
-                         baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
-              writtenAt: new Date().toISOString() },
-    application: goodApp, receipts: {}, appliedMarker: null,
-  };
+  const good = goodState();
   assert.deepEqual(pocStateErrors(good), []);
   for (const mutate of [
     (s) => { delete s.intent.externalRef; },
@@ -228,7 +215,7 @@ test("R3 audit canonical/idempotency: absence encoded distinctly; no default pin
   assert.notEqual(canonical([undefined]), canonical([]));
   assert.notEqual(canonical({ a: NaN }), canonical({ a: null }));
   const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan",
-                 generation: 1, sequence: 1, contentSha256: "abc" };
+                 generation: 1, sequence: 1, contentSha256: "abc", baseRevisions: { ...BASE_REVISIONS } };
   assert.throws(() => idempotencyKey(base), TypeError); // pinned absent
   assert.throws(() => idempotencyKey({ ...base, pinned: { documentTypeId: "pan" } }), TypeError);
   assert.equal(typeof idempotencyKey({ ...base, pinned: PINNED }), "string");
@@ -251,13 +238,15 @@ test("R3 audit mapping extraction: nested null never resurrects flat; disagreeme
   assert.equal(app.partners[0].fields.panNumber.value, null); // unchanged, not resurrected
 });
 test("R3 audit decisions: empty marker / unknown status / both-absent starter identity fail closed", () => {
-  const started = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d", runId: "r" } };
+  const started = goodState({ receipts: runReceipts() });
   assert.equal(decideResume({ ...started, appliedMarker: {} }, "complete").action, "corrupt-state");
   assert.equal(decideResume(started, "some-new-status").action, "stop-unknown-status");
   assert.equal(decideResume(started, null).action, "stop-unknown-status");
   assert.equal(decideResume(started, undefined).action, "stop-unknown-status");
-  const request = { seed: "s", generation: 1, sequence: 1, pinned: { ...PINNED }, contentSha256: "abc",
-                    orgId: ORG, applicationId: "a", partnerId: "p", slot: "partner-pan" };
+  const request = { seed: "script-test", generation: 1, sequence: 1, pinned: { ...PINNED },
+                    contentSha256: started.intent.contentSha256, baseUrl: STAGING_BASE_URL,
+                    orgId: ORG, applicationId: started.intent.binding.applicationId,
+                    partnerId: started.intent.binding.partnerId, slot: "partner-pan" };
   assert.equal(decideStarter({ intent: {}, receipts: {} }, request).action, "existing-intent-unresolved");
   assert.throws(() => decideStarter(null, { seed: "s" }), TypeError);
 });

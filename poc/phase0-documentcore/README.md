@@ -161,6 +161,27 @@ workspace register must be non-empty with exact truncation coverage.
 Scoped present-judged carriers (envelope `id`/`runId`, extraction
 absence, delete/archive extra fields) are not verified server
 guarantees.
+Round 6: `baseRevisions` is bound into the idempotency-key identity
+(any snapshot edit breaks recomputation); known constants (slot
+`partner-pan`, pinned `pan@1`, fixture content hash) and strict-key
+local state shape are judged, and the starter compares the intent
+`baseUrl` against the authenticated environment; adoption fails
+closed when any same-document candidate is unreadable/conflicting,
+and adopted partial/manual-review stops persist
+`receipts.adoptionStatus` so a rerun reaches the same stop; present
+carriers incl. present-null are judged everywhere (scoped legit
+nulls only where shape-probed); `isNotFound` requires agreeing 404
+carriers; cleanup judges archive content and bootstrap judges the
+derived policy views exactly instead of stripping them; decisions
+require valid state (one judging path); the workspace register must
+match the real 7-kind shape carrying `pan@1 published`. Fake-SDK
+validate is schema-shape only, not server publish-rule parity.
+Staging seed phase0-007/config v7: bootstrap published v7
+content-verified; starter upload then hit 429 idempotency-in-flight
+(outcome-unknown, intent persisted) and provider requests stopped —
+completion/cleanup/queue for round 6 are unverified; resume replays
+the same key. Pre-round-6 state files fail key recomputation by
+design.
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

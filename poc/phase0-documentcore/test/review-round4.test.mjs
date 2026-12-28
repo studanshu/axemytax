@@ -30,6 +30,19 @@ import {
 } from "../lib/core.mjs";
 import { isNotFound } from "../lib/env.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { FIXTURE_HASH, effFor as validEff, goodState, runReceipts, starterRequest } from "./fixtures/valid-state.mjs";
+const storedConfig = (kind, version, orgId = ORG) => {
+  const defs = configDefinitions(version);
+  const definition = kind === "mappingProfiles" ? defs.mappingProfile : defs.processingPolicy;
+  const record = { ...structuredClone(definition), version, status: "published", orgId };
+  if (kind === "processingPolicies") {
+    record.stages = { classification: { strategy: "ai", fallback: { action: "manual-review" } },
+      informationIdentification: { strategy: "ai" }, extraction: { strategy: "ai" },
+      mapping: { strategy: "deterministic" } };
+    record.defaultFallback = { action: "manual-review" };
+  }
+  return record;
+};
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ORG = "document-core-agent-staging";
@@ -93,45 +106,15 @@ test("R4 isNotFound: tenant_mismatch with 404 is authorization, never absence", 
   assert.equal(isNotFound(null), false);
 });
 test("R4 starter: other-org intent fails closed, never already-started", () => {
-  const app = sampleApplication("script-test", 1);
-  const binding = { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
-                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1,
-                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } };
-  const existing = {
-    intent: { seed: "script-test", orgId: "OTHER-ORG", binding,
-      pinned: pinnedFor(1), contentSha256: "a".repeat(64), sdkVersion: "0.18.0",
-      baseUrl: STAGING_BASE_URL,
-      externalRef: { type: "axemytax-phase0-application",
-                     id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
-      keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned: pinnedFor(1) }),
-              start: idempotencyKey({ operation: "start", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned: pinnedFor(1) }) },
-      writtenAt: new Date().toISOString() },
-    application: app,
-    receipts: { documentId: "doc-1", runId: "run-1" }, appliedMarker: null,
-  };
-  const request = { seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1),
-    contentSha256: "a".repeat(64), orgId: ORG, applicationId: app.applicationId,
-    partnerId: app.partners[0].partnerId, slot: "partner-pan" };
-  assert.equal(decideStarter(existing, request).action, "existing-intent-unresolved");
-  assert.equal(decideStarter({ ...existing, intent: { ...existing.intent, orgId: ORG } }, request).action,
-    "already-started");
+  const existing = goodState({ receipts: runReceipts() });
+  existing.intent.orgId = "OTHER-ORG";
+  assert.equal(decideStarter(existing, starterRequest()).action, "existing-intent-unresolved");
+  existing.intent.orgId = ORG;
+  assert.equal(decideStarter(existing, starterRequest()).action, "already-started");
   assert.throws(() => decideStarter(null, { seed: "s" }), TypeError);
 });
 test("R4 pocStateErrors: receipts absent / binding version mismatch / application:{} are corrupt", () => {
-  const app = sampleApplication("s", 1);
-  const good = {
-    intent: { seed: "s", orgId: ORG, contentSha256: "a".repeat(64), pinned: { ...PINNED },
-      baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
-      externalRef: { type: "axemytax-phase0-application",
-                     id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
-      keys: { upload: idempotencyKey({ operation: "upload", seed: "s", applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }),
-              start: idempotencyKey({ operation: "start", seed: "s", applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) },
-      binding: { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
-                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1,
-                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
-      writtenAt: new Date().toISOString() },
-    application: app, receipts: {}, appliedMarker: null,
-  };
+  const good = goodState();
   assert.deepEqual(pocStateErrors(good), []);
   for (const mutate of [
     (s) => { delete s.receipts; },
@@ -229,27 +212,18 @@ function seedState(dir, state, fake) {
   if (fake) seedFake(dir, fake);
 }
 function stateFor({ pinned, mappingProfileVersion, orgId = ORG } = {}) {
-  const app = sampleApplication("script-test", 1);
-  const binding = { applicationId: app.applicationId, partnerId: app.partners[0].partnerId,
-                 slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion,
-                 baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } };
-  return {
-    intent: { seed: "script-test", orgId, contentSha256: "a".repeat(64), pinned,
-      baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
-      externalRef: { type: "axemytax-phase0-application",
-                     id: `${app.applicationId}:${app.partners[0].partnerId}:partner-pan:g1:s1` },
-      keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned }),
-              start: idempotencyKey({ operation: "start", seed: "script-test", ...binding, contentSha256: "a".repeat(64), pinned }) },
-      binding,
-      writtenAt: new Date().toISOString() },
-    application: app,
-    receipts: { documentId: "doc_fake_1", runId: "run_fake_1", startStatus: "awaiting-agent",
-      effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing",
-        processingPolicyVersion: pinned.processingPolicyVersion,
-        mappingProfileId: "axemytax-phase0-pan-to-partner",
-        mappingProfileVersion: pinned.mappingProfileVersion, documentTypeId: "pan" } },
-    appliedMarker: null,
-  };
+  const state = goodState({ configVersion: mappingProfileVersion,
+    receipts: runReceipts({ documentId: "doc_fake_1", runId: "run_fake_1",
+      effectiveProcessing: validEff({ mappingProfileVersion: pinned.mappingProfileVersion,
+                                      processingPolicyVersion: pinned.processingPolicyVersion }) }) });
+  state.intent.pinned = pinned;
+  state.intent.orgId = orgId;
+  const keyArgs = { seed: "script-test", applicationId: state.intent.binding.applicationId,
+    partnerId: state.intent.binding.partnerId, slot: "partner-pan", generation: 1, sequence: 1,
+    contentSha256: FIXTURE_HASH, pinned, baseRevisions: { ...state.intent.binding.baseRevisions } };
+  state.intent.keys = { upload: idempotencyKey({ operation: "upload", ...keyArgs }),
+                        start: idempotencyKey({ operation: "start", ...keyArgs }) };
+  return state;
 }
 
 test("script R4 P1-1 cleanup archives each config at its own pin", async () => {
@@ -260,9 +234,9 @@ test("script R4 P1-1 cleanup archives each config at its own pin", async () => {
                mappingProfileVersion: 2 }),
     { calls: [], runs: [], documents: [{ id: "doc_fake_1", orgId: ORG }],
       config: {
-        "processingPolicies:axemytax-phase0-processing@1": { id: "axemytax-phase0-processing", version: 1, status: "published", orgId: ORG },
-        "mappingProfiles:axemytax-phase0-pan-to-partner@1": { id: "axemytax-phase0-pan-to-partner", version: 1, status: "published", orgId: ORG },
-        "mappingProfiles:axemytax-phase0-pan-to-partner@2": { id: "axemytax-phase0-pan-to-partner", version: 2, status: "published", orgId: ORG },
+        "processingPolicies:axemytax-phase0-processing@1": { ...storedConfig("processingPolicies", 2), version: 1 },
+        "mappingProfiles:axemytax-phase0-pan-to-partner@1": storedConfig("mappingProfiles", 1),
+        "mappingProfiles:axemytax-phase0-pan-to-partner@2": storedConfig("mappingProfiles", 2),
       } });
   const cleanup = await runScript("cleanup.mjs", scriptEnv(dir));
   assert.equal(cleanup.code, 0, cleanup.stdout + cleanup.stderr);
@@ -282,8 +256,8 @@ test("script R4 cleanup garbage deletedAt / archive org mismatch are leftovers, 
   seedState(dir2, stateFor({ pinned: { ...PINNED }, mappingProfileVersion: 1 }),
     { calls: [], runs: [], documents: [{ id: "doc_fake_1", orgId: ORG }],
       config: {
-        "processingPolicies:axemytax-phase0-processing@1": { id: "axemytax-phase0-processing", version: 1, status: "published", orgId: "OTHER-ORG" },
-        "mappingProfiles:axemytax-phase0-pan-to-partner@1": { id: "axemytax-phase0-pan-to-partner", version: 1, status: "published", orgId: ORG },
+        "processingPolicies:axemytax-phase0-processing@1": storedConfig("processingPolicies", 1, "OTHER-ORG"),
+        "mappingProfiles:axemytax-phase0-pan-to-partner@1": storedConfig("mappingProfiles", 1),
       } });
   const orgCleanup = await runScript("cleanup.mjs", scriptEnv(dir2));
   assert.equal(orgCleanup.code, 1, orgCleanup.stdout + orgCleanup.stderr);
@@ -384,6 +358,7 @@ test("R4 fake SDK: unknown run status/result not-found; unseeded packet has no d
   await assert.rejects(() => consumer.fullProcessing.status("run_nope"), /not found/);
   await assert.rejects(() => consumer.fullProcessing.result("run_nope"), /not found/);
   const agent = new fake.AgentClient();
-  assert.deepEqual(await agent.getTask("task_nope"), {});
+  // Round 6 strengthening: unseeded packet is not-found, never {}.
+  await assert.rejects(() => agent.getTask("task_nope"), /not found/);
   await assert.rejects(() => agent.heartbeat({ taskId: "t", fencingToken: "any" }, 1000), /lease lost/);
 });

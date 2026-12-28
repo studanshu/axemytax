@@ -7,10 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import {
   acquireLock, assertStagingEnvironment, atomicWriteJson, boundedInt, decideResume,
-  idempotencyKey, normalizeValue, PINNED, reconcile, sameConfigContent, STAGING_BASE_URL,
+  configDefinitions, idempotencyKey, normalizeValue, PINNED, reconcile, sameConfigContent, STAGING_BASE_URL,
   validateIdentification,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { BASE_REVISIONS, goodState, runReceipts } from "./fixtures/valid-state.mjs";
 
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
@@ -85,7 +86,7 @@ test("P1-4 run order: late older run fenced after newer run applied", () => {
 
 // P2: statuses, bounds, drift, validation, keys, dedupe, A->B->A, lock-leak static check
 test("P2 statuses: uploaded/waiting poll, partial stops explicitly", () => {
-  const started = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d", runId: "r" } };
+  const started = goodState({ receipts: runReceipts() });
   assert.equal(decideResume(started, "uploaded").action, "poll");
   assert.equal(decideResume(started, "waiting").action, "poll");
   assert.equal(decideResume(started, "partial").action, "stop-partial");
@@ -96,10 +97,17 @@ test("P2 bounds: NaN/Infinity rejected, values clamped", () => {
   assert.equal(boundedInt("99999", { fallback: 30, min: 1, max: 200, name: "X" }), 200);
   assert.equal(boundedInt(undefined, { fallback: 30, min: 1, max: 200, name: "X" }), 30);
 });
-test("P2 drift: strategy/providerId changes detected; only documented derived views ignored", () => {
-  const desired = { id: "p", classification: { strategy: "ai" }, routes: [{ documentTypeId: "pan", extraction: { strategy: "ai", providerId: "external-ai-agent" } }] };
-  const storedSame = { ...structuredClone(desired), orgId: "o", version: 1, status: "published", stages: [], routes: [{ documentTypeId: "pan", extraction: { strategy: "ai", providerId: "external-ai-agent", provider: { adapter: "external-ai-agent" } } }] };
+test("P2 drift: strategy/providerId changes detected; derived views judged exactly (round 6)", () => {
+  const desired = configDefinitions(1).processingPolicy;
+  const storedSame = { ...structuredClone(desired), orgId: "o", version: 1, status: "published",
+    stages: { classification: { strategy: "ai", fallback: { action: "manual-review" } },
+              informationIdentification: { strategy: "ai" },
+              extraction: { strategy: "ai" }, mapping: { strategy: "deterministic" } },
+    defaultFallback: { action: "manual-review" } };
   assert.equal(sameConfigContent("processingPolicies", desired, storedSame, { expectedOrgId: "o" }), true);
+  const providerDrift = structuredClone(storedSame);
+  providerDrift.routes[0].extraction.provider = { adapter: "external-ai-agent" };
+  assert.equal(sameConfigContent("processingPolicies", desired, providerDrift, { expectedOrgId: "o" }), false);
   const drifted = structuredClone(storedSame); drifted.routes[0].extraction.strategy = "deterministic";
   assert.equal(sameConfigContent("processingPolicies", desired, drifted, { expectedOrgId: "o" }), false);
   const driftedProvider = structuredClone(storedSame); driftedProvider.routes[0].extraction.providerId = "other";
@@ -117,7 +125,7 @@ test("P2 reconcile validation: malformed application/binding/output rejected; in
   assert.equal(result.application.partners[0].fields.panNumber.value, null); // object value never coerced/stored
 });
 test("P2 keys: unambiguous encoding, undefined/blank seed rejected", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED };
+  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc", pinned: PINNED, baseRevisions: { ...BASE_REVISIONS } };
   assert.notEqual(idempotencyKey(base), idempotencyKey({ ...base, applicationId: "a", partnerId: "b\np" }));
   assert.throws(() => idempotencyKey({ ...base, seed: undefined }), TypeError);
   assert.throws(() => idempotencyKey({ ...base, seed: "  " }), TypeError);

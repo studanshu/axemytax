@@ -50,7 +50,7 @@ const application = sampleApplication(seed, generation);
 const partner = application.partners[0];
 const decision = decideStarter(existing, {
   seed, generation, sequence, pinned, contentSha256: fixtureHash,
-  orgId: authenticatedOrgId, applicationId: application.applicationId,
+  orgId: authenticatedOrgId, baseUrl, applicationId: application.applicationId,
   partnerId: partner.partnerId, slot: SLOT,
 });
 if (decision.action === "already-started" || decision.action === "already-applied") {
@@ -110,6 +110,7 @@ atomicWriteJson(path.join(stateDir, "fixture.pdf.json"), { sha256: contentSha256
 lock.assertOwned(); // fencing validated BEFORE the external mutation
 const upload = await consumer.documents.upload(
   { file: pdf, fileName: "axemytax-phase0-synthetic-pan.pdf", mimeType: "application/pdf",
+    documentTypeId: pinned.documentTypeId,
     externalRefType: state.intent.externalRef.type, externalRefId: state.intent.externalRef.id,
     metadata: { phase: "axemytax-phase0", synthetic: true } },
   { idempotencyKey: keys.upload, timeoutMs: REQUEST_TIMEOUT_MS },
@@ -125,8 +126,9 @@ if (!isNonEmptyString(uploadDoc?.id) || !presentEqual(uploadDoc.orgId, authentic
     || typeof upload?.deduplicated !== "boolean"
     || !presentEqual(uploadDoc.externalRef?.type, state.intent.externalRef.type)
     || !presentEqual(uploadDoc.externalRef?.id, state.intent.externalRef.id)
-    || (uploadDoc.type !== undefined && uploadDoc.type !== null
-        && !presentEqual(uploadDoc.type, pinned.documentTypeId))
+    || (Object.hasOwn(uploadDoc, "type") && !presentEqual(uploadDoc.type, pinned.documentTypeId))
+    || (Object.hasOwn(uploadDoc, "documentTypeId")
+        && !presentEqual(uploadDoc.documentTypeId, pinned.documentTypeId))
     || (uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null)) {
   throw new Error(`upload receipt identity unproven (id ${uploadDoc?.id ?? null}, org ${uploadDoc?.orgId ?? null} expected ${authenticatedOrgId}, type ${uploadDoc?.type ?? null}, deletedAt ${uploadDoc?.deletedAt ?? null}, externalRef ${JSON.stringify(uploadDoc?.externalRef ?? null)}); refusing to continue`);
 }
@@ -151,6 +153,7 @@ const started = await consumer.fullProcessing.start(upload.document.id, {
 // run lookup. Never persist an absent/wrong identity as started.
 const acceptance = verifyStartAcceptance(started, {
   documentId: upload.document.id, pinned, expectedOrgId: authenticatedOrgId,
+  externalRef: state.intent.externalRef,
 });
 if (!acceptance.valid) {
   throw new Error(`start acceptance identity unproven (${acceptance.errors.join("; ")}); outcome-unknown — run resume-poc.mjs (same-key replay/lookup), never a fresh key`);

@@ -126,11 +126,13 @@ try {
   if (!["running", "claimed", "active", "in-progress", "processing", "leased"].includes(beat?.status)) {
     throw new Error(`heartbeat returned status ${JSON.stringify(beat?.status ?? null)}, not a live claim status`);
   }
-  if ((beat.id !== undefined && beat.id !== null && beat.id !== claim.taskId)
-      || (beat.orgId !== undefined && beat.orgId !== null && !presentEqual(beat.orgId, authenticatedOrgId))) {
-    throw new Error("heartbeat returned conflicting id/org carriers");
+  if ((Object.hasOwn(beat ?? {}, "id") && beat.id !== claim.taskId)
+      || (Object.hasOwn(beat ?? {}, "orgId") && !presentEqual(beat.orgId, authenticatedOrgId))
+      || (Object.hasOwn(beat ?? {}, "stageId") && beat.stageId !== claim.stageId)
+      || (Object.hasOwn(beat ?? {}, "stageType") && beat.stageType !== claim.stageType)) {
+    throw new Error("heartbeat returned conflicting id/org/stage carriers");
   }
-  if (beat.leaseExpiresAt !== undefined && beat.leaseExpiresAt !== null) {
+  if (Object.hasOwn(beat ?? {}, "leaseExpiresAt")) {
     const beatLease = Date.parse(beat.leaseExpiresAt);
     if (!Number.isFinite(beatLease) || beatLease <= Date.now()
         || beatLease < Date.parse(claim.leaseExpiresAt) - 120_000) {

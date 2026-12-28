@@ -76,8 +76,12 @@ async function ensure(kind, definition, validateKind) {
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
-    // valid:true WITH errors is a failed validation (round 5 P2-3).
-    if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0) {
+    // valid:true WITH errors is a failed validation (round 5 P2-3);
+    // present kind/references carriers must agree too (round 6 P2-4).
+    if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0
+        || validation.errors.some((e) => typeof e !== "string")
+        || (Object.hasOwn(validation ?? {}, "kind") && validation.kind !== validateKind)
+        || (Object.hasOwn(validation ?? {}, "references") && !Array.isArray(validation.references))) {
       throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation?.errors ?? validation ?? null)}`);
     }
     lock.assertOwned();

@@ -404,3 +404,71 @@ one would be fabrication.
   soft-deleted and config v6 archived across two invocations (first
   delete timed out outcome-unknown, second succeeded with
   already-archived config errors), worker queue empty.
+
+## 2026-12-28 — PR #7 review round 6 (head 66ea016, NOT READY)
+
+- **Finding:** P1 `baseRevisions` was bounded by application revisions
+  but not bound into identity — tampering the snapshot 0→2 (current)
+  kept keys recomputing and let resume overwrite newer extracted rev2
+  with stale rev3, exit 0. P2s: known constants unjudged (slot
+  `partner-aadhaar`, pinned `aadhaar@9` with consistent keys started);
+  starter never compared intent `baseUrl` to the authenticated env;
+  extra carriers (`pinned.extraPin`, `binding.orgId`,
+  `receipts.orgId`) passed; an unidentifiable/conflicting second
+  adoption candidate did not block adoption; adopted
+  partial/awaiting-manual-review persisted a `startStatus` the
+  validator rejects (rerun corrupt exit 11, not the same stop); every
+  carrier was false in real shape and present-null was treated as
+  absent across acceptance/envelope/mapping/extraction/claim/packet/
+  result; `isNotFound` accepted conflicting status/statusCode;
+  cleanup archive content unjudged beyond name and bootstrap stripped
+  `stages`/`defaultFallback`/`provider` wholesale; `decideStarter`/
+  `decideResume` were weaker than `pocStateErrors`; fake SDK
+  overstated (validate drift, workspace entries, documentTypes echo,
+  pending 0, `getTask {}`, heartbeat claimed, type defaults,
+  hardcoded typeResolution version, all-empty workspace complete,
+  canonical `-0` collapsed).
+- **Category:** idempotency | authorization/tenancy | contract |
+  state machine | negative testing
+- **Root cause:** identity recomputation covered the fields named in
+  round 5 but not the snapshot the fence actually trusts; judging
+  enumerated known carriers instead of strict shape + present-incl-
+  null, so unknown/extra/null carriers agreed by omission; adoption
+  uniqueness counted only positively-identified candidates; decisions
+  re-implemented a weaker state check instead of sharing the one
+  validator; the fake encoded the implementation's assumptions
+  instead of the probed server shape.
+- **Pattern audit:** key/intent identity inputs, strict-key shape at
+  every locally authored level, known constants, starter env binding,
+  adoption candidate set (record + envelope + externalRef siblings),
+  adopted-status persistence/rerun, all present carriers incl. null
+  on acceptance/envelope/eff/mapping/extraction/claim/packet/result/
+  heartbeat/delete/archive, `isNotFound` carriers, cleanup/bootstrap
+  content comparison incl. derived views, decision entry points,
+  workspace register shape, canonical encoding, fake SDK surfaces.
+  Prior fixtures moved to a shared valid-state helper; two assertions
+  strengthened per reviewer (valid+unpinned-second adoption now
+  ambiguous; fake unseeded `getTask` not-found, not `{}`), none
+  weakened.
+- **Prevention:** `baseRevisions` inside the key hash; strict-key +
+  known-constant judging in `pocStateErrors`; starter `baseUrl`
+  binding; adoption blockers for any incoherent same-document
+  candidate; `receipts.adoptionStatus` judged coherently; present-
+  incl-null carrier judging with scoped shape-probed legit nulls;
+  agreeing-404 `isNotFound`; archive content via `sameConfigContent`
+  and derived policy views judged exactly; decisions require valid
+  state; real 7-kind workspace register carrying `pan@1 published`;
+  fake mirrors the 2026-12-28 shape probe, validate scoped to
+  schema-shape.
+- **Regression test:** `poc/phase0-documentcore/test/review-round6.test.mjs`
+  (15 tests importing only exports that existed on 66ea016; 0/15
+  before the fix, including script-level tampered-base resume,
+  foreign-baseUrl starter, valid+conflicting-second adoption,
+  adoption partial/manual rerun, cleanup archive drift). Full POC
+  140/140, site 20/20 after. Staging seed phase0-007/config v7:
+  bootstrap created+published v7 content-verified; starter failed
+  closed on pre-round-6 state (archived manually after applied+
+  cleaned verified), fresh upload 429 idempotency-in-flight
+  (outcome-unknown, intent persisted, no receipts), provider
+  requests stopped for the task — completion/cleanup/queue-empty
+  unverified for round 6; resume replays the same key.

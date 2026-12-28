@@ -25,6 +25,7 @@ import {
   selectExternalRefMatch, stateLockPath, validateIdentification, verifyClaimBinding,
 } from "../lib/core.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
+import { BASE_REVISIONS, goodState, registerEntry, workspaceFor } from "./fixtures/valid-state.mjs";
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
@@ -60,7 +61,7 @@ test("P1-1 all mutating scripts share the one common state lock", () => {
 
 // ---------- P1-2 idempotency class ----------
 test("P1-2 keys: A(gen1)->B(gen2)->A(gen3) same content never collides; retry reuses; new sequence differs", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", contentSha256: "same-content", pinned: PINNED };
+  const base = { operation: "upload", seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", contentSha256: "same-content", pinned: PINNED, baseRevisions: { ...BASE_REVISIONS } };
   const a1 = idempotencyKey({ ...base, generation: 1, sequence: 1 });
   const b2 = idempotencyKey({ ...base, generation: 2, sequence: 2 });
   const a3 = idempotencyKey({ ...base, generation: 3, sequence: 3 });
@@ -72,16 +73,18 @@ test("P1-2 keys: A(gen1)->B(gen2)->A(gen3) same content never collides; retry re
 });
 test("P1-2 retention boundary: replay inside 24h, lookup/reconcile at and after expiry (injected clock)", () => {
   const t0 = Date.parse("2026-12-28T00:00:00Z");
-  const intent = { writtenAt: new Date(t0).toISOString() };
-  const noDoc = { intent, receipts: {} };
-  const noRun = { intent, receipts: { documentId: "d" } };
+  const noDoc = goodState({ writtenAt: new Date(t0).toISOString() });
+  const noRun = goodState({ writtenAt: new Date(t0).toISOString(), receipts: { documentId: "doc-1" } });
   assert.equal(decideResume(noRun, null, { now: t0 + IDEMPOTENCY_RETENTION_MS - 1 }).action, "outcome-unknown-start");
   assert.equal(decideResume(noRun, null, { now: t0 + IDEMPOTENCY_RETENTION_MS }).action, "outcome-unknown-start-expired");
   assert.equal(decideResume(noRun, null, { now: t0 + IDEMPOTENCY_RETENTION_MS + 1 }).action, "outcome-unknown-start-expired");
   assert.equal(decideResume(noDoc, null, { now: t0 + IDEMPOTENCY_RETENTION_MS - 1 }).action, "outcome-unknown-upload");
   assert.equal(decideResume(noDoc, null, { now: t0 + IDEMPOTENCY_RETENTION_MS }).action, "outcome-unknown-upload-expired");
-  // Missing/unparseable writtenAt fails toward lookup, never blind replay.
-  assert.equal(decideResume({ intent: {}, receipts: { documentId: "d" } }, null, { now: t0 }).action, "outcome-unknown-start-expired");
+  // Missing/unparseable writtenAt is corrupt state (round 6 one judging
+  // path), never blind replay.
+  const corrupt = goodState({ receipts: { documentId: "doc-1" } });
+  corrupt.intent.writtenAt = "garbage";
+  assert.equal(decideResume(corrupt, null, { now: t0 }).action, "corrupt-state");
 });
 
 // ---------- P1-3 worker isolation ----------
@@ -312,14 +315,8 @@ test("script P1-2/P2 expired outcome-unknown: multi-match externalRef fails clos
   const env = scriptEnv(dir);
   mkdirSync(path.join(dir, ".local"), { recursive: true });
   const ref = { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" };
-  writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
-    intent: { seed: "script-test", orgId: "document-core-agent-staging",
-              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0", externalRef: ref,
-              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
-              keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }), start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) }, pinned: { ...PINNED }, contentSha256: "a".repeat(64),
-              binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
-    application: sampleApplication("script-test", 1), receipts: {}, appliedMarker: null,
-  }));
+  writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify(
+    goodState({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() })));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], runs: [], config: {}, documents: [
     { id: "doc_a", externalRef: ref }, { id: "doc_b", externalRef: ref }] }));
   const resumed = await runScript("resume-poc.mjs", env);
@@ -331,14 +328,9 @@ test("script P1-2 expired start: unique existing run adopted by lookup, no resub
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-expired-start-"));
   const env = scriptEnv(dir);
   mkdirSync(path.join(dir, ".local"), { recursive: true });
-  writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
-    intent: { seed: "script-test", orgId: "document-core-agent-staging",
-              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
-              externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
-              keys: { upload: idempotencyKey({ operation: "upload", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }), start: idempotencyKey({ operation: "start", seed: "script-test", applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "a".repeat(64), pinned: PINNED }) }, pinned: { ...PINNED }, contentSha256: "a".repeat(64),
-              binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
-    application: sampleApplication("script-test", 1), receipts: { documentId: "doc_fake_1" }, appliedMarker: null,
-  }));
+  writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify(
+    goodState({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString(),
+                receipts: { documentId: "doc_fake_1" } })));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], config: {},
     documents: [{ id: "doc_fake_1", externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" } }],
     runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
@@ -416,10 +408,15 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
 });
 test("bootstrap preflight: own phase0 register entries excluded, other workspace changes still trip", async () => {
   const { workspaceHashExcludingPhase0 } = await import("../lib/core.mjs");
-  const before = { organizationId: "org", truncated: false, resources: { mappingProfiles: [{ id: "other-profile", version: 1 }] } };
-  const afterOwn = { organizationId: "org", truncated: false, resources: { mappingProfiles: [
-    { id: "other-profile", version: 1 }, { id: "axemytax-phase0-pan-to-partner", version: 2, status: "published" }] } };
-  const afterOther = { organizationId: "org", truncated: false, resources: { mappingProfiles: [{ id: "other-profile", version: 2 }] } };
+  const before = workspaceFor({ mappingProfiles: [registerEntry("other-profile")] });
+  const afterOwn = workspaceFor({ mappingProfiles: [
+    registerEntry("other-profile"),
+    registerEntry("axemytax-phase0-pan-to-partner", { version: 2,
+      versions: [{ version: 2, status: "published",
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }] })] });
+  const afterOther = workspaceFor({ mappingProfiles: [registerEntry("other-profile", { version: 2,
+    versions: [{ version: 2, status: "published",
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }] })] });
   assert.equal(workspaceHashExcludingPhase0(before), workspaceHashExcludingPhase0(afterOwn));
   assert.notEqual(workspaceHashExcludingPhase0(before), workspaceHashExcludingPhase0(afterOther));
 });
