@@ -162,11 +162,30 @@ export async function clients({ requireWorker = false } = {}) {
 // round 5: code-only check returned true for 500/403+not_found).
 export const isNotFound = (error) => {
   if (!error || typeof error !== "object") return false;
-  // 404 AND code-compatible (round 5 P2-6), with every present carrier
-  // agreeing (round 6 P2-5): status 404 beside statusCode 500 (or a
-  // present-null code/status) is conflicting evidence, not absence.
-  if (Object.hasOwn(error, "code") && error.code !== "not_found") return false;
-  const carriers = ["status", "statusCode"].filter((f) => Object.hasOwn(error, f));
+  // 404 AND code-compatible (round 5 P2-6), with EVERY present carrier
+  // agreeing (rounds 6-7 P2-5): status 404 beside statusCode/httpStatus/
+  // response.status 500, or a code/errorCode/type carrier naming
+  // tenant_mismatch (or present-null), is conflicting evidence, not
+  // absence.
+  for (const field of ["code", "errorCode"]) {
+    if (Object.hasOwn(error, field) && error[field] !== "not_found") return false;
+  }
+  if (Object.hasOwn(error, "type")
+      && !["not_found", "not-found", "NotFoundError"].includes(error.type)) return false;
+  const carriers = ["status", "statusCode", "httpStatus"]
+    .filter((f) => Object.hasOwn(error, f));
+  if (Object.hasOwn(error, "response")) {
+    if (!error.response || typeof error.response !== "object") return false;
+    for (const field of ["status", "statusCode", "httpStatus"]) {
+      if (Object.hasOwn(error.response, field) && error.response[field] !== 404) return false;
+      if (Object.hasOwn(error.response, field)) carriers.push(`response.${field}`);
+    }
+    for (const field of ["code", "errorCode"]) {
+      if (Object.hasOwn(error.response, field)
+          && error.response[field] !== "not_found") return false;
+    }
+  }
   if (carriers.length === 0) return false;
-  return carriers.every((f) => error[f] === 404);
+  return carriers.every((f) => (f.startsWith("response.")
+    ? error.response[f.slice("response.".length)] : error[f]) === 404);
 };

@@ -78,10 +78,28 @@ async function ensure(kind, definition, validateKind) {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
     // valid:true WITH errors is a failed validation (round 5 P2-3);
     // present kind/references carriers must agree too (round 6 P2-4).
+    // Extra carriers judged too (round 7 P2-4): a validation naming
+    // another org/record/version or a failed status never validates
+    // this definition, however valid:true reads.
+    const validationCarrierBad = ["orgId", "tenantId", "organizationId"].some((f) =>
+        validation && Object.hasOwn(validation, f)
+        && !presentEqual(validation[f], authenticatedOrgId))
+      || ["id", "recordId", "configId"].some((f) =>
+        validation && Object.hasOwn(validation, f)
+        && !presentEqual(validation[f], definition.id))
+      || (validation && Object.hasOwn(validation, "version")
+          && !presentEqual(validation.version, configVersion))
+      || (validation && Object.hasOwn(validation, "status")
+          && !["valid", "ok", "passed"].includes(validation.status))
+      || (Array.isArray(validation?.references) && validation.references.some((ref) =>
+          ref && typeof ref === "object"
+          && ["orgId", "tenantId", "organizationId"].some((f) =>
+               Object.hasOwn(ref, f) && !presentEqual(ref[f], authenticatedOrgId))));
     if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0
         || validation.errors.some((e) => typeof e !== "string")
         || (Object.hasOwn(validation ?? {}, "kind") && validation.kind !== validateKind)
-        || (Object.hasOwn(validation ?? {}, "references") && !Array.isArray(validation.references))) {
+        || (Object.hasOwn(validation ?? {}, "references") && !Array.isArray(validation.references))
+        || validationCarrierBad) {
       throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation?.errors ?? validation ?? null)}`);
     }
     lock.assertOwned();

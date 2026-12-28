@@ -10,7 +10,7 @@
 // manual poll loop (interactive agent as external AI worker; unattended
 // production agent operation undecided/unproven). awaiting-manual-review
 // -> stop and surface.
-import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath, verifyRunEnvelope, verifyStartAcceptance } from "./lib/core.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, documentCarrierErrors, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath, verifyRunEnvelope, verifyStartAcceptance } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
@@ -44,6 +44,8 @@ try {
     console.error("phase0: authenticated org does not match persisted intent org (or intent org absent); failing closed");
     throw new Exit(11);
   }
+  const bindingCtx = { applicationId: state.intent.binding.applicationId,
+    partnerId: state.intent.binding.partnerId, slot: state.intent.binding.slot };
   const deadline = Date.now() + MAX_WALL_MS;
   let delayMs = 2000;
   let exhausted = true;
@@ -59,15 +61,24 @@ try {
       // deleted/conflicting/garbage second candidate blocks adoption
       // exactly like a second live match (round 6 P2-2 class).
       if (presentEqual(doc.externalRef?.id, state.intent.externalRef.id)) {
-        if (presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
-            && isNonEmptyString(doc.id) && (doc.deletedAt === undefined || doc.deletedAt === null)) {
-          found.push(doc);
-        } else blockers += 1;
+        // Full document coherence (round 7 P2-4): status deleted,
+        // declared aadhaar, version 9, foreign tenant, externalRef
+        // extra key — any incoherence blocks adoption, never adopts.
+        const coherent = presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
+          && isNonEmptyString(doc.id)
+          && (doc.deletedAt === undefined || doc.deletedAt === null)
+          && documentCarrierErrors(doc, { expectedOrgId: authenticatedOrgId,
+               pinned: state.intent.pinned, externalRef: state.intent.externalRef,
+               requireOrgId: true, ...bindingCtx }).length === 0;
+        if (coherent) found.push(doc);
+        else if (doc.deletedAt === undefined || doc.deletedAt === null) blockers += 1;
         if (found.length + blockers > 1) break; // ambiguity established; stop scanning
       }
     }
     if (blockers > 0) return { outcome: "ambiguous", matches: found };
-    return selectExternalRefMatch(found, state.intent.externalRef);
+    return selectExternalRefMatch(found, state.intent.externalRef,
+      { expectedOrgId: authenticatedOrgId, pinned: state.intent.pinned,
+        requireOrgId: true, ...bindingCtx });
   };
 
   for (let iteration = 0; iteration <= MAX_ITERATIONS; iteration += 1) {
@@ -82,7 +93,7 @@ try {
         const envelopeCheck = verifyRunEnvelope(envelope, {
           runId: state.receipts.runId, documentId: state.receipts.documentId,
           pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
-          externalRef: state.intent.externalRef,
+          externalRef: state.intent.externalRef, ...bindingCtx,
         });
         if (!envelopeCheck.valid) {
           console.error(JSON.stringify({ outcome: "status-envelope-identity-unproven", errors: envelopeCheck.errors }));
@@ -159,7 +170,7 @@ try {
       // persisted as started.
       const acceptance = verifyStartAcceptance(started, {
         documentId: state.receipts.documentId, pinned, expectedOrgId: authenticatedOrgId,
-        externalRef: state.intent.externalRef,
+        externalRef: state.intent.externalRef, ...bindingCtx,
       });
       if (!acceptance.valid) {
         console.error(JSON.stringify({ outcome: "start-replay-acceptance-identity-unproven", errors: acceptance.errors, note: "stop for manual reconciliation (never a fresh key)" }));
@@ -198,8 +209,11 @@ try {
       // candidates keep their record but fail selection's whitelist.
       const unidentifiable = (run) => ({ ...run, status: "__unidentifiable__" });
       for (const run of rawRuns) {
-        const idCarriers = [run?.id, run?.fullProcessingRunId, run?.pipelineRunId, run?.runId]
-          .filter((v) => v !== undefined && v !== null);
+        // Present-null id carriers poison (round 7 P2-1): filtering
+        // nulls out let the envelope merge erase them and adoption
+        // proceeded over a carrier that said "no identity".
+        const idCarriers = ["id", "fullProcessingRunId", "pipelineRunId", "runId"]
+          .filter((f) => run && Object.hasOwn(run, f)).map((f) => run[f]);
         const candidateId = idCarriers[0];
         if (!isNonEmptyString(candidateId) || new Set(idCarriers).size !== 1) {
           runs.push(run); continue; // selection rejects conflicting/absent ids
@@ -212,23 +226,31 @@ try {
           const envelopeCheck = verifyRunEnvelope(envelope, {
             runId: candidateId, documentId: state.receipts.documentId,
             pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
-            externalRef: state.intent.externalRef,
+            externalRef: state.intent.externalRef, ...bindingCtx,
           });
           if (!envelopeCheck.valid) { runs.push(unidentifiable(run)); continue; }
-          // Record/envelope disagreement on any shared carrier rejects
-          // the candidate; the merge below only ADDS carriers the
-          // record lacks, it never overwrites a present one.
-          const disagrees =
-            (run.status !== undefined && run.status !== null && run.status !== envelope.status)
-            || (run.documentId !== undefined && run.documentId !== null
-                && !presentEqual(run.documentId, envelope.documentId))
-            || (run.effectiveProcessing !== undefined && run.effectiveProcessing !== null
-                && JSON.stringify(run.effectiveProcessing) !== JSON.stringify(envelope.effectiveProcessing));
+          // Record/envelope disagreement on ANY shared carrier rejects
+          // the candidate — present-null included (round 7 P2-1: null
+          // fullProcessingRunId/effectiveProcessing were merge-erased
+          // by ?? and the candidate adopted). The merge below only
+          // ADDS carriers the record truly lacks (hasOwn), it never
+          // overwrites or fills a present one.
+          const sharedCarriers = ["status", "documentId", "orgId", "tenantId",
+            "organizationId", "applicationId", "partnerId", "slot",
+            "documentTypeId", "declaredDocumentTypeId", "documentTypeVersion",
+            "declaredDocumentTypeVersion", "type", "typeResolution",
+            "pinnedVersions", "externalRef", "effectiveProcessing",
+            "mappingResult", "extraction", "runStatus", "mappingStatus",
+            "mappingRunId", "extractionId", "deletedAt"];
+          const disagrees = sharedCarriers.some((field) =>
+            Object.hasOwn(run, field) && Object.hasOwn(envelope, field)
+            && JSON.stringify(run[field] ?? null) !== JSON.stringify(envelope[field] ?? null));
           if (disagrees) { runs.push(unidentifiable(run)); continue; }
-          runs.push({ ...run,
-            fullProcessingRunId: run.fullProcessingRunId ?? envelope.fullProcessingRunId,
-            pipelineRunId: run.pipelineRunId ?? envelope.pipelineRunId,
-            effectiveProcessing: run.effectiveProcessing ?? envelope.effectiveProcessing });
+          const merged = { ...run };
+          for (const field of ["fullProcessingRunId", "pipelineRunId", "effectiveProcessing"]) {
+            if (!Object.hasOwn(merged, field)) merged[field] = envelope[field];
+          }
+          runs.push(merged);
         } catch { runs.push(unidentifiable(run)); }
       }
       // Positive identity only, two-sided: every pin present on both
@@ -239,7 +261,7 @@ try {
         pinned: state.intent.pinned, documentId: state.receipts.documentId,
         expectedOrgId: authenticatedOrgId,
         intentWrittenAt: state.intent.writtenAt,
-        externalRef: state.intent.externalRef,
+        externalRef: state.intent.externalRef, ...bindingCtx,
       });
       if (selection.outcome !== "unique") {
         console.error(`phase0: expired start outcome-unknown: ${selection.candidates.length} positively-identified candidate runs (${selection.outcome}); stop for manual reconciliation (do NOT resubmit)`);
@@ -280,7 +302,7 @@ try {
       const resultCheck = verifyRunEnvelope(result, {
         runId: state.receipts.runId, documentId: state.receipts.documentId,
         pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "result",
-        externalRef: state.intent.externalRef,
+        externalRef: state.intent.externalRef, ...bindingCtx,
       });
       if (!resultCheck.valid) {
         console.error(JSON.stringify({ outcome: "result-envelope-identity-unproven", errors: resultCheck.errors, note: "surfacing, never reconciling an unproven result" }));

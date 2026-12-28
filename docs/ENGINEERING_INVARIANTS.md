@@ -238,8 +238,35 @@ marked, until the backend repo exists and proves them.
   idempotency-in-flight (outcome-unknown; intent persisted, no
   receipts) and provider requests stopped for the task — run
   completion, cleanup and queue-empty are NOT verified for round 6;
-  resume replays the same key. Pre-round-6 state files fail key
-  recomputation by design (manual archive after applied+cleaned).
+  recovery is externalRef lookup (unique coherent match adopted,
+  not-found exit 5), never an upload-key replay. Pre-round-6 state
+  files fail key recomputation by design (manual archive after
+  applied+cleaned).
+  Round 7: `baseRevisions` judged against the fixture constant
+  {panNumber:0,name:3,fatherName:5,dateOfBirth:2} (tamper +
+  recomputed keys still corrupt); field source/value/tombstone/
+  provenance coherence (empty = null/rev0/no provenance, cleared =
+  null/tombstoned, extracted = normalized value with provenance
+  naming this operation at base+1 under the applied marker) and the
+  reconcile freshness fence covers empty+extracted; adoption merge
+  present-null/shared-carrier disagreement poisons; every present
+  identity carrier judged via one context judge (org/tenant/document/
+  run/application/partner/slot/type/externalRef) on acceptance incl.
+  mappingResult/extraction, envelope, eff (provider pinned per
+  stage), claim/result/packet (deleted/status/type forms), recovery
+  documents, upload/delete/heartbeat/bootstrap-validation, with
+  strict typeResolution/pinned-kind/mapping-output shapes and status
+  coherence (extraction failed beside complete, runStatus whitelist);
+  `isNotFound` every present code/status carrier agrees; explicit-
+  undefined/symbol carriers corrupt; foreign starter request never
+  fresh; workspace version/latest coherence + duplicate rejection;
+  config server timestamps judged; fake SDK fail-closed on negative
+  limits/fallback deletion, deleted/other-org/v999 start, failed-run
+  result, archived republish, delete restamp. Verified:
+  `test/review-round7.test.mjs` (18 tests, 0/18 on ddc2407) +
+  full POC suite. Round 7 was offline/fake only — no
+  DocumentCore/staging contact after the 429 hard stop; staging
+  completion remains UNVERIFIED (gate item 10 partial).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

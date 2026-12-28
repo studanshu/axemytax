@@ -9,7 +9,7 @@
 // defaulted config version).
 import path from "node:path";
 import {
-  acquireLock, atomicWriteJson, CONFIG_IDS, configDefinitions, isNonEmptyString,
+  acquireLock, atomicWriteJson, CONFIG_IDS, configDefinitions, documentCarrierErrors, isNonEmptyString,
   pocStateErrors, presentEqual, readStateFile, sameConfigContent, stateLockPath,
 } from "./lib/core.mjs";
 import { clients, isNotFound, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
@@ -48,15 +48,19 @@ if (isNonEmptyString(state.receipts?.documentId)) {
     // Positive identity required: a delete response without the
     // document id and a deletedAt stamp (e.g. document already absent)
     // is not proof of soft-deletion.
+    // Full document coherence (round 7 P2-4): tenant/application/slot/
+    // status/declared/version/externalRef-extra carriers judged, not
+    // a subset. Status "deleted" is the one coherent status here.
+    const { status: deletedStatus, ...deletedDoc } = deleted ?? {};
     if (!presentEqual(deleted?.id, state.receipts.documentId)
         || typeof deleted?.deletedAt !== "string" || !Number.isFinite(Date.parse(deleted.deletedAt))
-        || (Object.hasOwn(deleted ?? {}, "orgId") && !presentEqual(deleted.orgId, authenticatedOrgId))
-        || (Object.hasOwn(deleted ?? {}, "type") && !presentEqual(deleted.type, state.intent.pinned.documentTypeId))
-        || (Object.hasOwn(deleted ?? {}, "documentTypeId")
-            && !presentEqual(deleted.documentTypeId, state.intent.pinned.documentTypeId))
-        || (Object.hasOwn(deleted ?? {}, "externalRef")
-            && (!presentEqual(deleted.externalRef?.type, state.intent.externalRef.type)
-                || !presentEqual(deleted.externalRef?.id, state.intent.externalRef.id)))) {
+        || (deletedStatus !== undefined && deletedStatus !== "deleted")
+        || documentCarrierErrors(deletedDoc, { expectedOrgId: authenticatedOrgId,
+             pinned: state.intent.pinned, externalRef: state.intent.externalRef,
+             documentId: state.receipts.documentId,
+             applicationId: state.intent.binding.applicationId,
+             partnerId: state.intent.binding.partnerId,
+             slot: state.intent.binding.slot }).length > 0) {
       report.document = { id: state.receipts.documentId, error: "delete response missing id/deletedAt identity; soft-delete unproven", semantics: "soft-delete attempted" };
       report.leftovers.push(`document ${state.receipts.documentId} may remain`);
     } else {

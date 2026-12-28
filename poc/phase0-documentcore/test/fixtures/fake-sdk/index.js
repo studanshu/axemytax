@@ -26,6 +26,13 @@ const save = (s) => writeFileSync(stateFile(), JSON.stringify(s, null, 2));
 const record = (entry) => { const s = load(); s.calls.push(entry); save(s); return s; };
 const delay = async (ms) => { if (ms > 0) await new Promise((r) => setTimeout(r, ms)); };
 const notFound = () => Object.assign(new Error("not found"), { status: 404 });
+// Test-only extra-carrier injection: FAKE_DC_EXTRA_<SURFACE> JSON merged
+// into that response so script judging of extra identity carriers is
+// exercised end to end (round 7 P2-4).
+const extra = (name) => {
+  try { return process.env[name] ? JSON.parse(process.env[name]) : {}; }
+  catch { return {}; }
+};
 const configKind = (kind) => ({
   get: async (id, version) => {
     record({ method: `${kind}.get`, id, version });
@@ -64,6 +71,10 @@ const configKind = (kind) => ({
     const s = record({ method: `${kind}.publish`, id, version });
     const rec = s.config[`${kind}:${id}@${version}`];
     if (!rec) throw notFound();
+    if (rec.status === "archived") {
+      throw Object.assign(new Error("archived version cannot be republished (fake)"),
+        { status: 409, code: "conflict" });
+    }
     rec.status = "published"; save(s);
     if (process.env.FAKE_DC_PUBLISH_NO_ORG === "1") return { id, version, status: "published" };
     if (process.env.FAKE_DC_PUBLISH_DRIFT === "1") return { id, version, status: "published", orgId: rec.orgId, name: "DRIFTED" };
@@ -105,9 +116,27 @@ export class ConfigurationClient {
         createdAt: rec.createdAt ?? "2026-01-01T00:00:00.000Z",
         updatedAt: rec.updatedAt ?? "2026-01-01T00:00:00.000Z" }],
       dependencies: [], referencedBy: [], summary: {} });
-    const register = (kind) => Object.entries(s.config)
-      .filter(([k]) => k.startsWith(`${kind}:`))
-      .map(([, rec]) => entry(rec));
+    const register = (kind) => {
+      // One register entry per id with every version record (real
+      // shape); duplicate per-version entries would be incoherent.
+      const byId = new Map();
+      for (const [k, rec] of Object.entries(s.config)) {
+        if (!k.startsWith(`${kind}:`)) continue;
+        if (!byId.has(rec.id)) byId.set(rec.id, []);
+        byId.get(rec.id).push(rec);
+      }
+      return [...byId.values()].map((records) => {
+        const sorted = [...records].sort((a, b) => a.version - b.version);
+        const latest = sorted[sorted.length - 1];
+        const published = sorted.filter((r) => r.status === "published");
+        return { ...entry(latest),
+          latestPublishedVersion: published.length
+            ? Math.max(...published.map((r) => r.version)) : null,
+          versions: sorted.map((r) => ({ version: r.version, status: r.status,
+            createdAt: r.createdAt ?? "2026-01-01T00:00:00.000Z",
+            updatedAt: r.updatedAt ?? "2026-01-01T00:00:00.000Z" })) };
+      });
+    };
     const kinds = ["documentTypes", "documentVariants", "examples", "pipelines",
       "mappingProfiles", "reconciliationProfiles", "useCases"];
     return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging",
@@ -164,21 +193,31 @@ export class ConfigurationClient {
       if (!Array.isArray(record_.routes) || record_.routes.length !== 1
           || record_.routes[0].documentTypeId !== "pan"
           || record_.routes[0].extraction?.strategy !== "ai"
+          || record_.routes[0].extraction?.fallback?.action !== "manual-review"
           || record_.routes[0].mapping?.strategy !== "deterministic"
           || record_.routes[0].mappingProfileId !== "axemytax-phase0-pan-to-partner"
-          || !Number.isInteger(record_.routes[0].mappingProfileVersion)) {
+          || !Number.isInteger(record_.routes[0].mappingProfileVersion)
+          || record_.routes[0].mappingProfileVersion < 1
+          || record_.routes[0].mappingProfileVersion > 99) {
         errors.push("policy routes shape (fake)");
       }
       if (!record_.limits || !Number.isInteger(record_.limits.maxAttemptsPerStage)
-          || !Number.isInteger(record_.limits.maxAiCalls)) {
-        errors.push("policy limits must be integers (fake)");
+          || record_.limits.maxAttemptsPerStage < 1
+          || !Number.isInteger(record_.limits.maxAiCalls)
+          || record_.limits.maxAiCalls < 1) {
+        errors.push("policy limits must be positive integers (fake)");
+      }
+      if (record_.classification?.fallback?.action !== "manual-review"
+          || record_.fallbackPolicy?.action !== "manual-review") {
+        errors.push("policy fallback must be manual-review (fake)");
       }
     }
     // Reviewer sequence: valid:true WITH errors must still fail bootstrap.
     if (process.env.FAKE_DC_VALIDATE_ERRORS === "1") {
       return { kind: input.kind, valid: true, errors: ["fake validation error"], references: [] };
     }
-    return { kind: input.kind, valid: errors.length === 0, errors, references: [] };
+    return { kind: input.kind, valid: errors.length === 0, errors, references: [],
+             ...extra("FAKE_DC_EXTRA_VALIDATION") };
   }
 }
 export class ConsumerClient {
@@ -208,6 +247,7 @@ export class ConsumerClient {
         if (process.env.FAKE_DC_UPLOAD_TYPE) receiptDoc.type = process.env.FAKE_DC_UPLOAD_TYPE;
         if (process.env.FAKE_DC_UPLOAD_DELETED_AT) receiptDoc.deletedAt = process.env.FAKE_DC_UPLOAD_DELETED_AT;
         if (process.env.FAKE_DC_UPLOAD_NO_EXTERNAL_REF === "1") delete receiptDoc.externalRef;
+        Object.assign(receiptDoc, extra("FAKE_DC_EXTRA_UPLOAD_DOC"));
         return { document: receiptDoc, deduplicated };
       },
       iterate: async function* () { for (const doc of load().documents) yield structuredClone(doc); },
@@ -222,13 +262,17 @@ export class ConsumerClient {
         const s = record({ method: "documents.delete", id });
         const doc = s.documents.find((d) => d.id === id);
         if (!doc) throw notFound();
-        doc.deletedAt = process.env.FAKE_DC_DELETED_AT ?? new Date().toISOString();
-        save(s);
+        // Soft-delete is idempotent: an already-deleted document keeps
+        // its original stamp, never restamps (round 7 P2-6).
+        if (!doc.deletedAt) {
+          doc.deletedAt = process.env.FAKE_DC_DELETED_AT ?? new Date().toISOString();
+          save(s);
+        }
         await delay(Number(process.env.FAKE_DC_DELETE_DELAY_MS ?? 0));
         return { id, orgId: doc.orgId,
                  ...(doc.type !== undefined ? { type: doc.type } : {}),
                  ...(doc.externalRef !== undefined ? { externalRef: structuredClone(doc.externalRef) } : {}),
-                 deletedAt: doc.deletedAt };
+                 deletedAt: doc.deletedAt, ...extra("FAKE_DC_EXTRA_DELETE") };
       },
       pipelineRuns: async (documentId) => {
         record({ method: "documents.pipelineRuns", documentId });
@@ -262,8 +306,16 @@ export class ConsumerClient {
             || input.mappingProfileId !== "axemytax-phase0-pan-to-partner"
             || input.processingPolicyId !== "axemytax-phase0-processing"
             || !Number.isInteger(input.mappingProfileVersion)
-            || !Number.isInteger(input.processingPolicyVersion)) {
+            || input.mappingProfileVersion < 1 || input.mappingProfileVersion > 99
+            || !Number.isInteger(input.processingPolicyVersion)
+            || input.processingPolicyVersion < 1 || input.processingPolicyVersion > 99) {
           throw Object.assign(new Error("start input names unknown type/config (fake)"), { status: 400, code: "invalid_request" });
+        }
+        const startDoc = s.documents.find((d) => d.id === documentId);
+        if (startDoc && (startDoc.deletedAt
+            || startDoc.orgId !== (process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging"))) {
+          throw Object.assign(new Error("start document deleted or other-org (fake)"),
+            { status: 409, code: "conflict" });
         }
         let run = s.runs.find((r) => r.idempotencyKey === options.idempotencyKey);
         if (!run) {
@@ -338,6 +390,10 @@ export class ConsumerClient {
         record({ method: "fullProcessing.result", runId });
         const run = load().runs.find((r) => r.id === runId);
         if (!run) throw notFound();
+        if (["failed", "cancelled"].includes(run.status)) {
+          throw Object.assign(new Error(`run ${run.status}; no complete result (fake)`),
+            { status: 409, code: "conflict" });
+        }
         const envelope = { status: "complete",
           id: run.id, runId: run.id,
           fullProcessingRunId: run.id, pipelineRunId: run.id, documentId: run.documentId,
@@ -398,6 +454,7 @@ export class AgentClient {
       throw Object.assign(new Error("lease lost: fencing token stale (fake)"), { status: 409, code: "lease_lost" });
     }
     return { taskId: claimed?.taskId, status: process.env.FAKE_DC_HEARTBEAT_STATUS ?? "running",
-             leaseExpiresAt: new Date(Date.now() + (leaseMs ?? 300_000)).toISOString() };
+             leaseExpiresAt: new Date(Date.now() + (leaseMs ?? 300_000)).toISOString(),
+             ...extra("FAKE_DC_EXTRA_HEARTBEAT") };
   }
 }

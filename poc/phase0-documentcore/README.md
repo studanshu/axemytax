@@ -179,9 +179,31 @@ validate is schema-shape only, not server publish-rule parity.
 Staging seed phase0-007/config v7: bootstrap published v7
 content-verified; starter upload then hit 429 idempotency-in-flight
 (outcome-unknown, intent persisted) and provider requests stopped —
-completion/cleanup/queue for round 6 are unverified; resume replays
-the same key. Pre-round-6 state files fail key recomputation by
-design.
+completion/cleanup/queue for round 6 are unverified. Recovery from
+that state is externalRef lookup, never an upload-key replay: resume
+adopts a unique coherent document match, and not-found stops exit 5
+for manual reconciliation (never re-upload). Pre-round-6 state files
+fail key recomputation by design.
+Round 7 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging completion remains unverified,
+gate item 10 partial): `baseRevisions` is judged against the fixture
+constant `{panNumber:0,name:3,fatherName:5,dateOfBirth:2}` so
+tamper-plus-key-recomputation cannot launder it; field
+source/value/tombstone/provenance coherence is judged and the
+reconcile freshness fence covers empty as well as extracted;
+adoption merge present-null carriers poison instead of being
+merge-erased; every present identity carrier is judged on acceptance
+(mappingResult/extraction included), envelope, eff, claim/result/
+packet, externalRef-recovery documents, upload/delete/heartbeat/
+bootstrap-validation (tenant/application/partner/slot/type/status/
+stage/provider forms included, strict typeResolution/pinned-kind
+shapes); `isNotFound` requires every present code/status carrier to
+agree on absence; explicit-undefined and symbol-keyed carriers are
+corrupt; a foreign starter request is never fresh; the workspace
+register judges version coherence/duplicates and config comparison
+judges server timestamps; the fake SDK rejects negative limits,
+deleted/other-org/v999 starts, complete results for failed runs,
+archived republishing and delete restamping.
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by
@@ -208,7 +230,8 @@ absence; API-level defaults (`pinnedFor`/`configDefinitions`/
 
 Idempotency keys are deterministic:
 `hash(logical operation + fixture seed + application/partner/slot +
-generation + sequence + content hash + pinned config versions)`,
+generation + sequence + content hash + pinned config versions +
+baseRevisions snapshot)`,
 namespaced per operation (upload ≠ start). A retry reuses the key;
 intentional new processing (new sequence/generation, including
 A(gen1)→B(gen2)→A(gen3) with identical content) gets a different key.

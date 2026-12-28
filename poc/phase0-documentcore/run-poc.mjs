@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, documentCarrierErrors, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -52,6 +52,7 @@ const decision = decideStarter(existing, {
   seed, generation, sequence, pinned, contentSha256: fixtureHash,
   orgId: authenticatedOrgId, baseUrl, applicationId: application.applicationId,
   partnerId: partner.partnerId, slot: SLOT,
+  allowNonStaging: process.env.PHASE0_ALLOW_NON_STAGING === "1",
 });
 if (decision.action === "already-started" || decision.action === "already-applied") {
   console.log(JSON.stringify({ action: decision.action, runId: existing.receipts?.runId, documentId: existing.receipts?.documentId,
@@ -122,15 +123,27 @@ const upload = await consumer.documents.upload(
 // receipt names a deleted document (round 5 P2-5: type aadhaar /
 // deletedAt garbage / no externalRef all exited 0).
 const uploadDoc = upload?.document;
-if (!isNonEmptyString(uploadDoc?.id) || !presentEqual(uploadDoc.orgId, authenticatedOrgId)
-    || typeof upload?.deduplicated !== "boolean"
-    || !presentEqual(uploadDoc.externalRef?.type, state.intent.externalRef.type)
-    || !presentEqual(uploadDoc.externalRef?.id, state.intent.externalRef.id)
-    || (Object.hasOwn(uploadDoc, "type") && !presentEqual(uploadDoc.type, pinned.documentTypeId))
-    || (Object.hasOwn(uploadDoc, "documentTypeId")
-        && !presentEqual(uploadDoc.documentTypeId, pinned.documentTypeId))
-    || (uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null)) {
-  throw new Error(`upload receipt identity unproven (id ${uploadDoc?.id ?? null}, org ${uploadDoc?.orgId ?? null} expected ${authenticatedOrgId}, type ${uploadDoc?.type ?? null}, deletedAt ${uploadDoc?.deletedAt ?? null}, externalRef ${JSON.stringify(uploadDoc?.externalRef ?? null)}); refusing to continue`);
+// Full document coherence (round 7 P2-4): every present carrier on the
+// receipt document (tenant/application/slot/status/declared/version/
+// externalRef extra keys) and on the upload wrapper is judged, not a
+// subset.
+const uploadErrors = [
+  ...(isNonEmptyString(uploadDoc?.id) ? [] : ["upload document id absent"]),
+  ...documentCarrierErrors(uploadDoc, { expectedOrgId: authenticatedOrgId, pinned,
+      externalRef: state.intent.externalRef, requireOrgId: true, requireExternalRef: true,
+      applicationId: binding.applicationId, partnerId: binding.partnerId, slot: SLOT }),
+  ...(typeof upload?.deduplicated === "boolean" ? [] : ["upload deduplicated flag absent"]),
+  ...["orgId", "tenantId", "organizationId"].filter((f) =>
+      upload && Object.hasOwn(upload, f) && !presentEqual(upload[f], authenticatedOrgId))
+    .map((f) => `upload.${f} conflicts with authenticated org`),
+  ...(upload && Object.hasOwn(upload, "documentId")
+      && !presentEqual(upload.documentId, uploadDoc?.id)
+      ? ["upload.documentId conflicts with upload.document.id"] : []),
+  ...(uploadDoc && uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null
+      ? ["upload document deletedAt present non-null"] : []),
+];
+if (uploadErrors.length) {
+  throw new Error(`upload receipt identity unproven (${uploadErrors.join("; ")}); refusing to continue`);
 }
 state.receipts.documentId = upload.document.id;
 state.receipts.uploadDeduplicated = upload.deduplicated;
@@ -153,7 +166,8 @@ const started = await consumer.fullProcessing.start(upload.document.id, {
 // run lookup. Never persist an absent/wrong identity as started.
 const acceptance = verifyStartAcceptance(started, {
   documentId: upload.document.id, pinned, expectedOrgId: authenticatedOrgId,
-  externalRef: state.intent.externalRef,
+  externalRef: state.intent.externalRef, applicationId: binding.applicationId,
+  partnerId: binding.partnerId, slot: SLOT,
 });
 if (!acceptance.valid) {
   throw new Error(`start acceptance identity unproven (${acceptance.errors.join("; ")}); outcome-unknown — run resume-poc.mjs (same-key replay/lookup), never a fresh key`);

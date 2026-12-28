@@ -752,7 +752,18 @@ after verifying applied+cleaned), and the fresh upload returned 429
 idempotency-in-flight (outcome-unknown, intent persisted, no
 receipts). Provider requests stopped for the task at the 429, so run
 completion, identification, reconcile, cleanup and queue-empty are
-unverified for round 6; a later resume replays the same upload key.
+unverified for round 6. Recovery is externalRef lookup, never an
+upload-key replay: a unique coherent match is adopted, not-found
+stops exit 5 for manual reconciliation. Round 7 addressed the
+re-review of `ddc2407` offline/fake only (no DocumentCore/staging
+contact after the 429 hard stop, so staging completion remains
+unverified and gate item 10 stays partial): fixture-constant
+`baseRevisions` judging, field coherence, present-null adoption-merge
+poisoning, every-present-carrier judging across acceptance/envelope/
+eff/claim/result/packet/recovery/upload/delete/heartbeat/validation,
+agreeing-carrier `isNotFound`, foreign-starter and symbol/undefined
+rejection, workspace version coherence, and a tighter fake SDK
+(`test/review-round7.test.mjs`, 18 tests, 0/18 on `ddc2407`).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

@@ -411,10 +411,10 @@ test("bootstrap preflight: own phase0 register entries excluded, other workspace
   const before = workspaceFor({ mappingProfiles: [registerEntry("other-profile")] });
   const afterOwn = workspaceFor({ mappingProfiles: [
     registerEntry("other-profile"),
-    registerEntry("axemytax-phase0-pan-to-partner", { version: 2,
+    registerEntry("axemytax-phase0-pan-to-partner", { version: 2, latestPublishedVersion: 2,
       versions: [{ version: 2, status: "published",
         createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }] })] });
-  const afterOther = workspaceFor({ mappingProfiles: [registerEntry("other-profile", { version: 2,
+  const afterOther = workspaceFor({ mappingProfiles: [registerEntry("other-profile", { version: 2, latestPublishedVersion: 2,
     versions: [{ version: 2, status: "published",
       createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }] })] });
   assert.equal(workspaceHashExcludingPhase0(before), workspaceHashExcludingPhase0(afterOwn));

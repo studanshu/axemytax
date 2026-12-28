@@ -53,8 +53,11 @@ const intentFor = (extra = {}) => ({
 });
 const starterRequest = (extra = {}) => ({ seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1), contentSha256: FIXTURE_HASH,
   orgId: "document-core-agent-staging", baseUrl: "https://document-core-api-601209013010.asia-south1.run.app",
-  applicationId: "axemytax-phase0-app-script-test",
-  partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", ...extra });
+  // Application/partner ids derive from the seed (round 7: a foreign
+  // request is never fresh); a seed change derives new ids like run-poc.
+  applicationId: `axemytax-phase0-app-${extra.seed ?? "script-test"}`,
+  partnerId: `axemytax-phase0-partner-${extra.seed ?? "script-test"}`,
+  slot: "partner-pan", ...extra });
 
 // ---------- P1-a starter retention awareness ----------
 test("P1-a decideStarter: existing intent any receipts state -> recover, never overwrite", () => {

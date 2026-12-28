@@ -71,7 +71,12 @@ if (!binding.valid) {
   console.error("phase0: claimed task is not bound to the persisted POC document/run/org; NOT completing");
   process.exit(1);
 }
-const fencing = verifyCompletionFencing(claim, result);
+const fencing = verifyCompletionFencing(claim, result, {
+  pinned: state.intent.pinned, externalRef: state.intent.externalRef,
+  expectedOrgId: authenticatedOrgId, documentId: state.receipts.documentId,
+  runId: state.receipts.runId, applicationId: state.intent.binding.applicationId,
+  partnerId: state.intent.binding.partnerId, slot: state.intent.binding.slot,
+});
 if (!fencing.valid) {
   console.error(JSON.stringify({ fencingErrors: fencing.errors }, null, 2));
   console.error("phase0: fencingToken/inputFingerprint missing or mismatched; NOT completing");
@@ -126,11 +131,34 @@ try {
   if (!["running", "claimed", "active", "in-progress", "processing", "leased"].includes(beat?.status)) {
     throw new Error(`heartbeat returned status ${JSON.stringify(beat?.status ?? null)}, not a live claim status`);
   }
-  if ((Object.hasOwn(beat ?? {}, "id") && beat.id !== claim.taskId)
-      || (Object.hasOwn(beat ?? {}, "orgId") && !presentEqual(beat.orgId, authenticatedOrgId))
-      || (Object.hasOwn(beat ?? {}, "stageId") && beat.stageId !== claim.stageId)
-      || (Object.hasOwn(beat ?? {}, "stageType") && beat.stageType !== claim.stageType)) {
-    throw new Error("heartbeat returned conflicting id/org/stage carriers");
+  // Every present heartbeat carrier judged (round 7 P2-4): tenant/
+  // application/partner/slot/document/run/type/externalRef carriers
+  // naming another operation fail the fencing probe.
+  const beatCarrierBad =
+    (Object.hasOwn(beat ?? {}, "id") && beat.id !== claim.taskId)
+    || ["orgId", "tenantId", "organizationId"].some((f) =>
+         Object.hasOwn(beat ?? {}, f) && !presentEqual(beat[f], authenticatedOrgId))
+    || (Object.hasOwn(beat ?? {}, "stageId") && beat.stageId !== claim.stageId)
+    || (Object.hasOwn(beat ?? {}, "stageType") && beat.stageType !== claim.stageType)
+    || (Object.hasOwn(beat ?? {}, "documentId")
+        && !presentEqual(beat.documentId, state.receipts.documentId))
+    || ["runId", "pipelineRunId", "fullProcessingRunId"].some((f) =>
+         Object.hasOwn(beat ?? {}, f) && !presentEqual(beat[f], state.receipts.runId))
+    || (Object.hasOwn(beat ?? {}, "applicationId")
+        && !presentEqual(beat.applicationId, state.intent.binding.applicationId))
+    || (Object.hasOwn(beat ?? {}, "partnerId")
+        && !presentEqual(beat.partnerId, state.intent.binding.partnerId))
+    || (Object.hasOwn(beat ?? {}, "slot")
+        && !presentEqual(beat.slot, state.intent.binding.slot))
+    || ["type", "documentTypeId", "declaredDocumentTypeId"].some((f) =>
+         Object.hasOwn(beat ?? {}, f)
+         && !presentEqual(beat[f], state.intent.pinned.documentTypeId))
+    || (Object.hasOwn(beat ?? {}, "externalRef")
+        && (!presentEqual(beat.externalRef?.type, state.intent.externalRef.type)
+            || !presentEqual(beat.externalRef?.id, state.intent.externalRef.id)
+            || Object.keys(beat.externalRef ?? {}).length !== 2));
+  if (beatCarrierBad) {
+    throw new Error("heartbeat returned conflicting id/org/stage/identity carriers");
   }
   if (Object.hasOwn(beat ?? {}, "leaseExpiresAt")) {
     const beatLease = Date.parse(beat.leaseExpiresAt);

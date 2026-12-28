@@ -471,4 +471,48 @@ one would be fabrication.
   cleaned verified), fresh upload 429 idempotency-in-flight
   (outcome-unknown, intent persisted, no receipts), provider
   requests stopped for the task — completion/cleanup/queue-empty
-  unverified for round 6; resume replays the same key.
+  unverified for round 6; recovery is externalRef lookup (not-found
+  exit 5), never an upload-key replay.
+
+## 2026-12-28 — Phase 0 PR #7 review round 7 (NOT READY on ddc2407)
+
+- **Finding:** P1 baseRevisions known constant unjudged (tamper base
+  0->2 + recompute keys; resume overwrote newer extracted rev2) and
+  field incoherence (extracted->empty with value/rev2 overwrote;
+  fence extracted-only). P2s: adoption merge present-null erasure;
+  acceptance/envelope/eff extra carriers (mappingResult/extraction in
+  acceptance, tenant/app/slot, extraction failed beside complete,
+  runStatus banana, mapping input/provenance/output identity, foreign
+  provider); claim/result/packet carriers (deleted/status/type);
+  externalRef recovery incoherent document adopted and
+  upload/delete/heartbeat/bootstrap-validation carrier subsets;
+  isNotFound errorCode/type/httpStatus/response conflicts, decide
+  appliedMarker undefined, foreign starter fresh, symbol keys; fake
+  SDK laxity (negative limits, fallback deletion, deleted/other-org/
+  v999 start, failed-run complete result, archived republish, delete
+  restamp) and docs claiming an upload-key replay on resume (it
+  externalRef-lookups, exit 5); workspace pan version incoherence/
+  duplicates and garbage config timestamps stripped.
+- **Root cause:** each round judged the carriers the previous round
+  named; identity vocabulary (tenant/application/partner/slot/type/
+  status/stage/provider spellings) and known-constant/coherence
+  judging lagged one surface behind the reviewer.
+- **Pattern audit:** one identity-context judge threaded through
+  acceptance/envelope/eff/mapping/extraction/claim/result/packet/
+  adoption/recovery/upload/delete/heartbeat/validation; strict
+  shapes for typeResolution/pinned kinds/mapping output; status
+  coherence per surface; local-state deep symbol/undefined walk;
+  starter request known constants; workspace/config server-field
+  coherence; fake SDK surfaces. Prior fixtures tightened (starter
+  seed-derived ids, register latestPublishedVersion), none weakened.
+- **Prevention:** fixture-constant baseRevisions + field coherence in
+  pocStateErrors/applicationShapeErrors; present-null merge
+  poisoning; every-present-carrier judging with unjudgeable =
+  error; agreeing-carrier isNotFound; foreign request never fresh.
+- **Regression test:** `poc/phase0-documentcore/test/review-round7.test.mjs`
+  (18 tests importing only exports that existed on ddc2407; 0/18
+  before the fix, script-level tampered-base/empty-source resume,
+  present-null adoption, incoherent externalRef recovery, and
+  upload/delete/heartbeat/validation extra carriers). Round 7 was
+  offline/fake only: no DocumentCore/staging contact after the 429
+  hard stop; staging completion remains unverified (gate 10 partial).
