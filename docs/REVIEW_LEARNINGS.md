@@ -1,0 +1,101 @@
+# Review Learnings
+
+Historical mistakes, root causes, prevention strategies, and regression
+tests. Every significant review finding gets an entry before its fix is
+called done, so later phases inherit earlier lessons instead of
+re-discovering them. Read this file before coding in any category it
+covers; the pre-PR gate requires regression coverage for prior findings.
+
+## Entry format
+
+### {YYYY-MM-DD} — {short finding title} ({phase/PR})
+- **Finding:** {what was wrong, with the concrete scenario}
+- **Category:** {authorization/tenancy | concurrency | atomicity/crash |
+  idempotency | state machine | versioning/immutability | contract |
+  performance/bounds | backward compatibility | integration | negative
+  testing}
+- **Root cause:** {the underlying assumption or missing invariant, not
+  just the symptom}
+- **Pattern audit:** {where else the same pattern was searched for and
+  what was found/fixed}
+- **Prevention:** {invariant added, checklist/contract change, or
+  centralized enforcement introduced}
+- **Regression test:** {test name/path reproducing the real sequence}
+
+## Entries
+
+Seeded 2026-12-27 with Phase 0 findings only. No earlier history is
+claimed — this repo had no learnings file before Phase 0, and inventing
+one would be fabrication.
+
+### 2026-12-27 — `process.exit()` inside `try` leaked the resume lock (Phase 0 POC)
+- **Finding:** `resume-poc.mjs` exited 3 (awaiting-agent) via
+  `process.exit()` inside the `try` block; the `finally` lock release
+  never ran, so the next resume failed closed as "another resumer holds
+  the lock" even though no resumer was alive.
+- **Category:** atomicity/crash
+- **Root cause:** `process.exit()` terminates immediately and skips
+  `finally` blocks — cleanup written as `finally` is not cleanup on
+  explicit-exit paths.
+- **Pattern audit:** all seven `process.exit` sites inside the resume
+  `try` converted to a thrown `Exit` error caught outside, so `finally`
+  always releases; the one pre-lock exit (lock not acquired) is correct
+  as-is. Other POC scripts hold no locks.
+- **Prevention:** never `process.exit()` while holding a lock/lease;
+  return/throw an exit code and set `process.exitCode`.
+- **Regression test:** staging sequence itself (awaiting-agent exit 3 →
+  manual poll → resume succeeded, lock dir gone); lock semantics covered
+  by `poc/phase0-documentcore/test/core.test.mjs` concurrent/stale tests.
+
+### 2026-12-27 — Reference tax bundle's deterministic PAN route is a trap in this org (Phase 0 research)
+- **Finding:** The DocumentCore reference tax bundle routes PAN
+  deterministically end-to-end, but the staging org has no deterministic
+  PAN extraction provider (deterministic extraction exists for
+  bank-statement only; worker stages are classification +
+  information-identification). Copying the bundle route would fail at
+  runtime, not at publish.
+- **Category:** contract
+- **Root cause:** Example bundles encode a provider landscape that may
+  not exist in the target org; publish-time validation does not prove a
+  compatible provider is registered.
+- **Pattern audit:** Phase 0 policy routes PAN as AI extraction +
+  deterministic mapping instead; architecture doc records the trap.
+- **Prevention:** check provider discovery (`GET /v1/providers`) in the
+  target org before copying any example routing; explicit strategies
+  never silently downgrade, so a wrong route fails loudly — plan for it.
+- **Regression test:** staging POC run under
+  `axemytax-phase0-processing@1` (AI identification claimed/completed,
+  deterministic mapping produced `partner.*` output).
+
+### 2026-12-27 — Persist order is the durability protocol, not an implementation detail (Phase 0 design)
+- **Finding:** Upload/start receipts persisted only after success leave
+  outcome-unknown windows where a crash makes "did it commit?" unanswerable
+  and tempts a fresh-key retry that duplicates work.
+- **Category:** idempotency
+- **Root cause:** Treating local state as a log of what happened instead
+  of a write-ahead intent that makes every crash point resumable.
+- **Pattern audit:** POC persists intent (deterministic keys, binding,
+  externalRef) before network, receipt after each step; resume decisions
+  enumerate every crash point (README table).
+- **Prevention:** invariant recorded in `docs/ENGINEERING_INVARIANTS.md`;
+  backend design carries the same protocol into Firestore transactions.
+- **Regression test:** `decideResume` crash-point tests + write-ahead
+  ordering test in `poc/phase0-documentcore/test/core.test.mjs`.
+
+### 2026-12-27 — `legacy-peer-deps` masks real peer incompatibility (Phase 0 research)
+- **Finding:** `document-core-react` declares React 19 / MUI 9 peers
+  while this site runs React 18.3 / MUI 5.14. Installing with
+  `--legacy-peer-deps` would silence the conflict without proving
+  compatibility; research instead showed no 19/9-only APIs, its 57 tests
+  passing on 18.3/5.14, clean typecheck, webpack 5 bundling —
+  compatibility *indicated*, full CRA build/browser unexercised.
+- **Category:** contract
+- **Root cause:** Peer ranges are a claim; suppressing the installer
+  warning converts an unproven claim into a silent runtime risk.
+- **Pattern audit:** verdict is broaden-peers via a separate
+  document-core PR + CI leg (zero source changes), not a local install
+  flag. Not done in Phase 0.
+- **Prevention:** never land `--legacy-peer-deps` to force a package in;
+  prove compatibility or fix the peer range upstream.
+- **Regression test:** none yet — belongs to the document-core
+  broaden-peers PR CI leg (React 18/MUI 5).
