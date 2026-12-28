@@ -248,7 +248,7 @@ export class ConsumerClient {
         if (process.env.FAKE_DC_UPLOAD_DELETED_AT) receiptDoc.deletedAt = process.env.FAKE_DC_UPLOAD_DELETED_AT;
         if (process.env.FAKE_DC_UPLOAD_NO_EXTERNAL_REF === "1") delete receiptDoc.externalRef;
         Object.assign(receiptDoc, extra("FAKE_DC_EXTRA_UPLOAD_DOC"));
-        return { document: receiptDoc, deduplicated };
+        return { document: receiptDoc, deduplicated, ...extra("FAKE_DC_EXTRA_UPLOAD") };
       },
       iterate: async function* () { for (const doc of load().documents) yield structuredClone(doc); },
       list: async () => { record({ method: "documents.list" }); return { items: structuredClone(load().documents) }; },
@@ -370,7 +370,8 @@ export class ConsumerClient {
         }
         return { id: run.id, runId: run.id, fullProcessingRunId: run.id, pipelineRunId: run.id,
                  documentId: run.documentId,
-                 status: run.status, effectiveProcessing: run.effectiveProcessing };
+                 status: run.status, effectiveProcessing: run.effectiveProcessing,
+                 ...extra("FAKE_DC_EXTRA_ACCEPTANCE") };
       },
       status: async (runId) => {
         record({ method: "fullProcessing.status", runId });
@@ -384,7 +385,7 @@ export class ConsumerClient {
                  fullProcessingRunId: run.id, pipelineRunId: run.id,
                  documentId: run.documentId, effectiveProcessing: run.effectiveProcessing };
         if (process.env.FAKE_DC_STATUS_OTHER_RUN === "1") envelope.fullProcessingRunId = "run_OTHER";
-        return envelope;
+        return { ...envelope, ...extra("FAKE_DC_EXTRA_STATUS") };
       },
       result: async (runId) => {
         record({ method: "fullProcessing.result", runId });
@@ -415,7 +416,7 @@ export class ConsumerClient {
           envelope.mappingResult.output = {};
         }
         if (process.env.FAKE_DC_RESULT_EMPTY_MAPPING === "1") envelope.mappingResult.output = {};
-        return envelope;
+        return { ...envelope, ...extra("FAKE_DC_EXTRA_RESULT") };
       },
     };
   }

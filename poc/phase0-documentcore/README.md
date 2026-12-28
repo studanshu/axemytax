@@ -204,6 +204,32 @@ register judges version coherence/duplicates and config comparison
 judges server timestamps; the fake SDK rejects negative limits,
 deleted/other-org/v999 starts, complete results for failed runs,
 archived republishing and delete restamping.
+Round 8 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): flat pin carriers
+(`mappingProfileId/Version`, `processingPolicyId/Version`, profile/
+policy aliases, nested pin objects) are judged in the one identity-
+context judge on every surface — acceptance, envelope, adoption
+candidate, completion claim/result, mapping/extraction (nested
+`document` record included), packet, document, upload wrapper,
+heartbeat and bootstrap validation; `deletedAt`/`deleted` stamps on
+live records fail closed (cleanup's delete response is the sole
+allowDeletedAt surface); kind/stage/stageType vocabulary is declared
+per surface (acceptance kind `result` / stage `classification` are
+foreign identity); contract/output-schema version must be `"1"` and
+server timestamps must parse and cohere; a `documentType` object must
+carry both id and version with no explicit-undefined alias
+laundering. `isNotFound` judges nested carriers recursively within
+bounded depth/node caps (response.data / error / cause / body /
+details …, cycle-safe). Persisted-state coherence: receipt flags
+(`startReplayed`, `recoveredByExternalRef`,
+`recoveredAfterRetentionExpiry`) require the identity they describe,
+conflicts must name this operation's run/partner/generation/
+document/slot/sequence with kind/field/marker-outcome coherence, and
+`appliedRuns` is exactly `[]` before the marker and exactly
+`[marker runId]` after it. Regression suite
+`test/review-round8.test.mjs` (11 tests, 0/11 on 56a433d before the
+fix, script-level starter/resume/heartbeat/state sequences included).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

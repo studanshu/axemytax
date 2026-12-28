@@ -763,7 +763,19 @@ poisoning, every-present-carrier judging across acceptance/envelope/
 eff/claim/result/packet/recovery/upload/delete/heartbeat/validation,
 agreeing-carrier `isNotFound`, foreign-starter and symbol/undefined
 rejection, workspace version coherence, and a tighter fake SDK
-(`test/review-round7.test.mjs`, 18 tests, 0/18 on `ddc2407`).
+(`test/review-round7.test.mjs`, 18 tests, 0/18 on `ddc2407`). Round 8
+addressed the re-review of `56a433d` offline/fake only (no
+DocumentCore/staging contact after the 429 hard stop, staging seed
+`phase0-007` completion still unverified, gate item 10 partial):
+flat/nested pin carriers, `deletedAt`, kind/stage vocabulary,
+contract version and server timestamps judged in the one identity-
+context judge across acceptance/envelope/adoption/claim/result/
+mapping/extraction (nested document included)/packet/document/
+upload/heartbeat/validation, versionless/undefined-alias
+`documentType` rejection, recursively bounded nested-carrier
+`isNotFound`, and persisted-state coherence for receipt flags,
+conflicts and `appliedRuns` (`test/review-round8.test.mjs`, 11
+tests, 0/11 on `56a433d`; full POC 169/169, site 20/20).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, documentCarrierErrors, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, documentCarrierErrors, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, identityContextErrors, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -139,6 +139,15 @@ const uploadErrors = [
   ...(upload && Object.hasOwn(upload, "documentId")
       && !presentEqual(upload.documentId, uploadDoc?.id)
       ? ["upload.documentId conflicts with upload.document.id"] : []),
+  // Upload wrapper carriers through the one context judge (round 8
+  // P2-1): flat pins / kind / stage / contract / timestamps /
+  // deletedAt / nested document on the wrapper, not only the doc.
+  ...identityContextErrors(upload, "upload", {
+    expectedOrgId: authenticatedOrgId, pinned,
+    documentId: uploadDoc?.id, externalRef: state.intent.externalRef,
+    applicationId: binding.applicationId, partnerId: binding.partnerId,
+    slot: SLOT, kind: ["upload", "document-upload"], stage: null,
+    stageType: null }),
   ...(uploadDoc && uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null
       ? ["upload document deletedAt present non-null"] : []),
 ];

@@ -4,7 +4,7 @@
 // defaults and no use-case bindings are read for writing or touched —
 // preflight snapshots their hashes before/after and aborts on any change.
 // Published versions are immutable: cleanup archives, never deletes.
-import { acquireLock, atomicWriteJson, configDefinitions, contentHash, pinnedFor, presentEqual, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, configDefinitions, contentHash, identityContextErrors, pinnedFor, presentEqual, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
 import { clients, configVersion, isNotFound, REQUEST_TIMEOUT_MS, stateDir } from "./lib/env.mjs";
 import path from "node:path";
 
@@ -94,7 +94,14 @@ async function ensure(kind, definition, validateKind) {
       || (Array.isArray(validation?.references) && validation.references.some((ref) =>
           ref && typeof ref === "object"
           && ["orgId", "tenantId", "organizationId"].some((f) =>
-               Object.hasOwn(ref, f) && !presentEqual(ref[f], authenticatedOrgId))));
+               Object.hasOwn(ref, f) && !presentEqual(ref[f], authenticatedOrgId))))
+      // Flat pins / kind / stage / contract / timestamps / deletedAt /
+      // nested document on the validation record (round 8 P2-1), via
+      // the one context judge; application/document/run carriers are
+      // unjudgeable here and therefore foreign.
+      || identityContextErrors(validation, "validation", {
+           expectedOrgId: authenticatedOrgId, pinned: pinnedFor(configVersion),
+           kind: [validateKind], stage: null, stageType: null }).length > 0;
     if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0
         || validation.errors.some((e) => typeof e !== "string")
         || (Object.hasOwn(validation ?? {}, "kind") && validation.kind !== validateKind)

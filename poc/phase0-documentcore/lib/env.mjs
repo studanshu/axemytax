@@ -163,29 +163,51 @@ export async function clients({ requireWorker = false } = {}) {
 export const isNotFound = (error) => {
   if (!error || typeof error !== "object") return false;
   // 404 AND code-compatible (round 5 P2-6), with EVERY present carrier
-  // agreeing (rounds 6-7 P2-5): status 404 beside statusCode/httpStatus/
-  // response.status 500, or a code/errorCode/type carrier naming
-  // tenant_mismatch (or present-null), is conflicting evidence, not
-  // absence.
-  for (const field of ["code", "errorCode"]) {
-    if (Object.hasOwn(error, field) && error[field] !== "not_found") return false;
-  }
-  if (Object.hasOwn(error, "type")
-      && !["not_found", "not-found", "NotFoundError"].includes(error.type)) return false;
-  const carriers = ["status", "statusCode", "httpStatus"]
-    .filter((f) => Object.hasOwn(error, f));
-  if (Object.hasOwn(error, "response")) {
-    if (!error.response || typeof error.response !== "object") return false;
-    for (const field of ["status", "statusCode", "httpStatus"]) {
-      if (Object.hasOwn(error.response, field) && error.response[field] !== 404) return false;
-      if (Object.hasOwn(error.response, field)) carriers.push(`response.${field}`);
+  // agreeing (rounds 6-7 P2-5), including NESTED carriers (round 8
+  // P2-2: response.data.code / error.code tenant_mismatch and
+  // cause.status 403 all read as plain not-found because only the
+  // top level and response.* were judged). The walk is bounded
+  // (depth/node caps, cycle-safe) over the carrier containers SDK
+  // errors actually nest identity in; exceeding the bound is
+  // unjudgeable evidence, never absence. A present container that is
+  // null/corrupt is conflicting evidence, not absence.
+  const CONTAINERS = ["response", "data", "error", "errors", "cause",
+    "body", "details", "payload", "result", "innerError",
+    "originalError", "sourceError"];
+  const MAX_DEPTH = 6;
+  const MAX_NODES = 64;
+  let statusCarriers = 0;
+  let nodes = 0;
+  const seen = new Set();
+  const walk = (node, depth) => {
+    if (depth > MAX_DEPTH) return false;
+    if (typeof node === "string") {
+      // A bare error string is a code carrier: only not-found agrees.
+      return ["not_found", "not-found"].includes(node);
     }
+    if (!node || typeof node !== "object") return false;
+    if (seen.has(node)) return true; // cycle: already judged this node
+    seen.add(node);
+    nodes += 1;
+    if (nodes > MAX_NODES) return false;
+    if (Array.isArray(node)) return node.every((item) => walk(item, depth));
     for (const field of ["code", "errorCode"]) {
-      if (Object.hasOwn(error.response, field)
-          && error.response[field] !== "not_found") return false;
+      if (Object.hasOwn(node, field) && node[field] !== "not_found") return false;
     }
-  }
-  if (carriers.length === 0) return false;
-  return carriers.every((f) => (f.startsWith("response.")
-    ? error.response[f.slice("response.".length)] : error[f]) === 404);
+    if (Object.hasOwn(node, "type")
+        && !["not_found", "not-found", "NotFoundError"].includes(node.type)) {
+      return false;
+    }
+    for (const field of ["status", "statusCode", "httpStatus"]) {
+      if (!Object.hasOwn(node, field)) continue;
+      if (node[field] !== 404) return false;
+      statusCarriers += 1;
+    }
+    for (const field of CONTAINERS) {
+      if (!Object.hasOwn(node, field)) continue;
+      if (!walk(node[field], depth + 1)) return false;
+    }
+    return true;
+  };
+  return walk(error, 0) && statusCarriers > 0;
 };

@@ -57,7 +57,7 @@ if (isNonEmptyString(state.receipts?.documentId)) {
         || (deletedStatus !== undefined && deletedStatus !== "deleted")
         || documentCarrierErrors(deletedDoc, { expectedOrgId: authenticatedOrgId,
              pinned: state.intent.pinned, externalRef: state.intent.externalRef,
-             documentId: state.receipts.documentId,
+             documentId: state.receipts.documentId, allowDeletedAt: true,
              applicationId: state.intent.binding.applicationId,
              partnerId: state.intent.binding.partnerId,
              slot: state.intent.binding.slot }).length > 0) {

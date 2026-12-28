@@ -28,8 +28,9 @@ import { chmodSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  acquireLock, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, stateLockPath,
-  validateIdentification, verifyClaimBinding, verifyCompletionFencing, verifyServerPacketBinding,
+  acquireLock, identityContextErrors, isNonEmptyString, pocStateErrors, presentEqual,
+  readStateFile, stateLockPath, validateIdentification, verifyClaimBinding,
+  verifyCompletionFencing, verifyServerPacketBinding,
 } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
@@ -156,7 +157,20 @@ try {
     || (Object.hasOwn(beat ?? {}, "externalRef")
         && (!presentEqual(beat.externalRef?.type, state.intent.externalRef.type)
             || !presentEqual(beat.externalRef?.id, state.intent.externalRef.id)
-            || Object.keys(beat.externalRef ?? {}).length !== 2));
+            || Object.keys(beat.externalRef ?? {}).length !== 2))
+    // Flat pins / kind / stage / contract / timestamps / deletedAt /
+    // nested document on the heartbeat (round 8 P2-1), via the one
+    // context judge bound to the persisted operation.
+    || identityContextErrors(beat, "heartbeat", {
+         expectedOrgId: authenticatedOrgId, pinned: state.intent.pinned,
+         documentId: state.receipts.documentId, runId: state.receipts.runId,
+         externalRef: state.intent.externalRef,
+         applicationId: state.intent.binding.applicationId,
+         partnerId: state.intent.binding.partnerId,
+         slot: state.intent.binding.slot,
+         kind: ["heartbeat", "claim", "task"],
+         stage: [claim.stageId, claim.stageType],
+         stageType: [claim.stageType] }).length > 0;
   if (beatCarrierBad) {
     throw new Error("heartbeat returned conflicting id/org/stage/identity carriers");
   }

@@ -516,3 +516,56 @@ one would be fabrication.
   upload/delete/heartbeat/validation extra carriers). Round 7 was
   offline/fake only: no DocumentCore/staging contact after the 429
   hard stop; staging completion remains unverified (gate 10 partial).
+
+## 2026-12-28 — Phase 0 PR #7 review round 8 (NOT READY on 56a433d)
+
+- **Finding:** P2-1 flat pin carriers (`mappingProfileId/Version`,
+  `processingPolicyId/Version`) unjudged on acceptance/envelope/
+  adoption/completion-result (foreign id / version 999 valid beside
+  a correct effectiveProcessing); `deletedAt` on acceptance and
+  mappingResult valid; extraction nested `document` naming another
+  document valid; acceptance kind `result`, stage `classification`,
+  contractVersion 999 and garbage `createdAt` valid. P2-2
+  `isNotFound` nested carriers unjudged (`response.data.code` /
+  `error.code` tenant_mismatch, `cause.status` 403 all true). P2-3
+  persisted-state incoherence valid: `receipts.startReplayed`
+  without runId, `recoveredByExternalRef` without documentId, a
+  conflict naming a foreign run/partner/document/slot/generation,
+  and `appliedRuns` carrying an extra foreign run beside the
+  marker. Minor: `documentType` object with no version, and
+  explicit-undefined id/version aliases laundered by `??`.
+- **Category:** authorization/tenancy | contract | state machine |
+  negative testing
+- **Root cause:** the one context judge enumerated org/document/run/
+  application/partner/slot/type/externalRef but not the pin,
+  deletion, vocabulary, contract and timestamp spellings of the
+  same identity, so each surface inherited the same blind spot;
+  `isNotFound` judged two nesting levels of an error graph that
+  nests deeper; state validation judged receipt/conflict/registry
+  shapes field-by-field instead of the atomic writes the protocol
+  actually persists.
+- **Pattern audit:** identity-context judge and every caller
+  (acceptance/envelope/adoption/eff+stages+attempts/mapping+input+
+  provenance/extraction+classification/claim/result/packet+input+
+  document/document/upload-wrapper/heartbeat/bootstrap-validation),
+  nested pin/document objects, documentType aliases, `isNotFound`
+  container graph, receipt-flag/conflict/appliedRuns/marker-outcome
+  coherence. No assertion weakened; fake gained extra-carrier hooks
+  for acceptance/status/result/upload surfaces (test infrastructure).
+- **Prevention:** flat+nested pins, deletedAt/deleted, per-surface
+  kind/stage/stageType vocabulary declared by each caller, contract
+  `"1"`, parseable/coherent timestamps and nested-document judging
+  inside `identityContextErrors` so no surface can forget a carrier
+  class; cleanup delete response is the sole allowDeletedAt
+  surface; recursively bounded, cycle-safe nested `isNotFound`;
+  receipt flags require their identity, conflicts require the full
+  binding, `appliedRuns` is exactly the marker run or empty.
+- **Regression test:** `poc/phase0-documentcore/test/review-round8.test.mjs`
+  (11 tests importing only exports that existed on 56a433d; 0/11
+  before the fix, including script-level starter acceptance/upload/
+  validation extras, resume result-envelope extras, incoherent-state
+  exit 11, and heartbeat flat-pin refusal with poll untouched).
+  Full POC 169/169, site 20/20 after. Round 8 was offline/fake
+  only: no DocumentCore/staging contact after the 429 hard stop;
+  staging seed phase0-007 completion remains unverified (gate 10
+  partial).

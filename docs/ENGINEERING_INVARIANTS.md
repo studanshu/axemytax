@@ -267,6 +267,28 @@ marked, until the backend repo exists and proves them.
   full POC suite. Round 7 was offline/fake only — no
   DocumentCore/staging contact after the 429 hard stop; staging
   completion remains UNVERIFIED (gate item 10 partial).
+  Round 8: flat and nested pin carriers (mappingProfile/
+  processingPolicy id+version and profile/policy aliases),
+  deletedAt/deleted stamps, per-surface kind/stage/stageType
+  vocabulary, contract/output-schema version `"1"`, parseable and
+  coherent server timestamps, and nested `document` records are
+  judged in the one identity-context judge on every surface
+  (acceptance/envelope/adoption/claim/result/mapping/extraction/
+  packet/document/upload-wrapper/heartbeat/bootstrap-validation;
+  cleanup delete response is the sole allowDeletedAt surface);
+  `documentType` objects require both id and version with no
+  explicit-undefined alias laundering; `isNotFound` judges nested
+  carriers recursively within bounded depth/node caps, cycle-safe;
+  persisted-state coherence requires receipt flags to carry the
+  identity they describe, conflicts to name this operation's full
+  binding with kind/field/marker-outcome coherence, and
+  `appliedRuns` exactly `[]` pre-marker / `[marker runId]` after.
+  Verified: `test/review-round8.test.mjs` (11 tests, 0/11 on
+  56a433d, script-level starter/resume/heartbeat/state sequences) +
+  full POC 169/169, site 20/20. Round 8 was offline/fake only — no
+  DocumentCore/staging contact after the 429 hard stop; staging
+  seed phase0-007 completion remains UNVERIFIED (gate item 10
+  partial).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
