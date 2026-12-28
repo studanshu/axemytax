@@ -4,7 +4,7 @@
 // future backend repo (Firestore transactions replace the local state file);
 // see ../README.md and docs/intelligent-application-engine/phase-0-architecture.md.
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const CONFIG_IDS = {
@@ -17,6 +17,8 @@ export const PINNED = { documentTypeId: "pan", documentTypeVersion: 1, mappingPr
 export const pinnedFor = (configVersion = 1) => ({ ...PINNED, mappingProfileVersion: configVersion, processingPolicyVersion: configVersion });
 /** DocumentCore idempotency-record retention horizon. */
 export const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Tolerated clock skew for intent writtenAt vs resumer clock. */
+export const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
 
 /** Canonical JSON (key-order independent) for content hashing/comparison. */
 export function canonical(value) {
@@ -51,9 +53,11 @@ export function idempotencyKey({ operation, seed, applicationId, partnerId, slot
   for (const [name, value] of Object.entries({ generation, sequence })) {
     if (!Number.isInteger(value) || value < 1) throw new TypeError(`idempotencyKey: ${name} must be a positive integer (logical-operation identity)`);
   }
-  // JSON-array encoding is unambiguous: no delimiter injection between fields.
+  // Canonical-JSON encoding is unambiguous (no delimiter injection) and
+  // key-order independent: the same pinned versions in a different object
+  // key order are the same logical operation and must replay, not fork.
   const parts = ["axemytax-phase0", operation, seed, applicationId, partnerId, slot, generation, sequence, contentSha256, pinned];
-  return `axemytax-phase0-${operation}-${sha256(JSON.stringify(parts)).slice(0, 40)}`;
+  return `axemytax-phase0-${operation}-${sha256(canonical(parts)).slice(0, 40)}`;
 }
 
 /** Atomic JSON state write: temp file in same dir + fsync + rename + dir fsync, mode 0600. */
@@ -84,32 +88,56 @@ export const COMMON_LOCK_NAME = "state.lock";
 export const stateLockPath = (stateDir) => path.join(stateDir, COMMON_LOCK_NAME);
 
 /**
- * Lock via atomic mkdir + owner token. Second writer fails closed.
- * Stale takeover is race-safe: contenders first observe the stale owner
- * token, then rename the lock dir to a unique trash path — rename is
- * atomic, exactly one contender wins it; losers see ENOENT/EEXIST and
- * fail closed. The winner verifies the moved dir really is the stale
- * owner it observed (not a fresh lock created in between); on mismatch
- * it restores and fails closed. Ownership fencing: heartbeat/release/
- * assertOwned are token-checked, and callers MUST assertOwned() before
- * every external mutation, so a holder whose lock was taken over (or
- * moved) aborts before writing externally, never after.
+ * Lock via atomic rename of a fully-written staging dir + owner token.
+ * The owner record is written and fsynced inside `state.lock.claim-<token>`
+ * BEFORE the rename, so a visible lock dir always carries a valid owner —
+ * there is no mkdir-then-write window in which a crash leaves an empty
+ * lock. (A legacy empty/corrupt-owner lock from that window is still
+ * takeover-able once aged past staleMs; see below.) Second writer fails
+ * closed.
+ *
+ * Stale takeover: contenders observe the aged lock, then rename it to a
+ * unique trash path — rename is atomic, exactly one contender wins it;
+ * losers fail closed. The winner verifies the moved dir is the lock it
+ * observed (same owner token, or both empty/corrupt — a fresh lock always
+ * has a valid owner under this protocol, so a moved valid owner that was
+ * not observed means a fresh owner slipped in). On mismatch it restores
+ * best-effort and fails closed. Restore race, honestly: if a third
+ * process claims the lock in the brief restore window, the restore rename
+ * fails and the displaced fresh owner's lock stays in trash; that owner
+ * then fails its next assertOwned/heartbeat and aborts BEFORE mutating —
+ * mutual exclusion for mutations is preserved by fencing, availability
+ * is not. Ownership fencing: heartbeat/release/assertOwned are
+ * token-checked, holders run startHeartbeat() for the whole hold, and
+ * callers MUST assertOwned() before every external mutation and every
+ * local-state write, so a taken-over holder aborts before writing.
  */
 export function acquireLock(lockDir, { staleMs = 30 * 60 * 1000, now = Date.now() } = {}) {
   mkdirSync(path.dirname(lockDir), { recursive: true });
   const token = randomUUID();
   const readOwner = (dir) => { try { return JSON.parse(readFileSync(path.join(dir, "owner.json"), "utf8")); } catch { return null; } };
+  let heartbeatTimer = null;
+  let ownershipLost = false;
   const handle = (stolen, ageMs) => ({
     acquired: true, stolen, ageMs, token,
     // Liveness proof, ownership-checked: a stale ex-holder's heartbeat
     // must not refresh the new owner's lock.
     heartbeat: () => {
-      if (readOwner(lockDir)?.token !== token) return false;
-      try { const t = new Date(); utimesSync(lockDir, t, t); return true; } catch { return false; }
+      if (readOwner(lockDir)?.token !== token) { ownershipLost = true; return false; }
+      try { const t = new Date(); utimesSync(lockDir, t, t); return true; } catch { ownershipLost = true; return false; }
     },
-    // Fencing check validated BEFORE an external mutation.
+    // Periodic heartbeat for the whole hold (starter/cleanup/bootstrap/
+    // completion included — a long external call must not look like
+    // 30 min of silence). Unref'd: never keeps the process alive alone.
+    startHeartbeat: (intervalMs = 60_000) => {
+      if (heartbeatTimer) return handleRef;
+      heartbeatTimer = setInterval(() => { if (!handleRef.heartbeat()) clearInterval(heartbeatTimer); }, intervalMs);
+      heartbeatTimer.unref?.();
+      return handleRef;
+    },
+    // Fencing check validated BEFORE a mutation (external or local-state).
     assertOwned: () => {
-      if (readOwner(lockDir)?.token !== token) {
+      if (ownershipLost || readOwner(lockDir)?.token !== token) {
         throw new Error("lock ownership lost (taken over or released); refusing to mutate external state");
       }
       return true;
@@ -118,6 +146,7 @@ export function acquireLock(lockDir, { staleMs = 30 * 60 * 1000, now = Date.now(
     // owner is us before deleting; a stolen-from holder can never delete
     // the new owner's lock.
     release: () => {
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
       if (readOwner(lockDir)?.token !== token) return false;
       const trash = `${lockDir}.release-${token}`;
       try { renameSync(lockDir, trash); } catch { return false; }
@@ -129,15 +158,42 @@ export function acquireLock(lockDir, { staleMs = 30 * 60 * 1000, now = Date.now(
       return true;
     },
   });
+  let handleRef;
   const claim = (stolen, ageMs) => {
+    // Stage owner.json fully (write + fsync + dir fsync), then rename the
+    // staging dir onto lockDir. Rename onto an existing non-empty lock
+    // dir fails, so concurrent claimants converge to exactly one winner
+    // and no empty lock dir is ever visible.
+    // Rename would silently replace an existing EMPTY lock dir; an
+    // existing lock (empty/corrupt included) must go through the aged
+    // takeover path below, never be replaced while fresh.
+    if (existsSync(lockDir)) return { acquired: false, reason: "held", ageMs: 0 };
+    const staging = `${lockDir}.claim-${token}`;
     try {
-      writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, token, at: new Date(now).toISOString() }), { mode: 0o600 });
-    } catch (error) { rmSync(lockDir, { recursive: true, force: true }); throw error; }
-    return handle(stolen, ageMs);
+      mkdirSync(staging);
+      const fd = openSync(path.join(staging, "owner.json"), "w", 0o600);
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, token, at: new Date(now).toISOString() }));
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      const dirFd = openSync(staging, "r");
+      try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+      renameSync(staging, lockDir);
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true });
+      if (["EEXIST", "ENOTEMPTY", "EISDIR"].includes(error.code)) return { acquired: false, reason: "held", ageMs: 0 };
+      throw error;
+    }
+    handleRef = handle(stolen, ageMs);
+    return handleRef;
   };
-  try { mkdirSync(lockDir); return claim(false, 0); }
-  catch (error) { if (error.code !== "EEXIST") throw error; }
-  // Held: steal only after staleMs of silence (heartbeat mtime).
+  const fresh = claim(false, 0);
+  if (fresh.acquired) return fresh;
+  // Held: steal only after staleMs of silence (heartbeat mtime). An aged
+  // empty/corrupt-owner lock (crash in the legacy mkdir->owner window, or
+  // a torn owner write) is stealable too: under the staging protocol a
+  // fresh lock always has a valid owner, so empty/corrupt + aged can only
+  // be a dead holder, never a live one mid-claim.
   let age; let observed;
   try { age = now - statSync(lockDir).mtimeMs; observed = readOwner(lockDir); }
   catch { return { acquired: false, reason: "held", ageMs: 0 }; } // vanished mid-check: fail closed, caller retries
@@ -146,17 +202,18 @@ export function acquireLock(lockDir, { staleMs = 30 * 60 * 1000, now = Date.now(
   try { renameSync(lockDir, trash); }
   catch { return { acquired: false, reason: "takeover-lost", ageMs: age }; } // another contender won the rename
   const moved = readOwner(trash);
-  if (!observed?.token || moved?.token !== observed.token) {
+  const sameLock = (observed?.token ?? null) === (moved?.token ?? null);
+  if (!sameLock) {
     // We moved a lock that is not the stale one we observed (a fresh
-    // owner slipped in). Restore it and fail closed; the fresh owner's
-    // assertOwned fencing covers the brief window.
+    // owner slipped in). Restore best-effort and fail closed; if a third
+    // process claimed meanwhile, the displaced owner's assertOwned
+    // fencing makes it abort before mutating (see header).
     try { renameSync(trash, lockDir); } catch { /* newer lock present; leave trash */ }
     return { acquired: false, reason: "takeover-lost", ageMs: age };
   }
-  try { mkdirSync(lockDir); }
-  catch { rmSync(trash, { recursive: true, force: true }); return { acquired: false, reason: "takeover-lost", ageMs: age }; }
+  const taken = claim(true, age);
   rmSync(trash, { recursive: true, force: true });
-  return claim(true, age);
+  return taken.acquired ? taken : { acquired: false, reason: "takeover-lost", ageMs: age };
 }
 
 /**
@@ -217,7 +274,19 @@ export function validateIdentification(output, ocrText, { allowedPaths = ["panNu
   for (const [fieldPath, candidates] of Object.entries(fields)) {
     if (!allowedPaths.includes(fieldPath)) errors.push(`field not allowlisted: ${fieldPath}`);
     if (!Array.isArray(candidates) || candidates.length === 0) { errors.push(`${fieldPath}: no candidates`); continue; }
+    // Contradictory candidates for one field (two different normalized
+    // values, each quote-bound) are ambiguous identity evidence: refuse
+    // rather than letting the mapping pick silently.
+    const distinct = new Set(candidates.map((c) => normalizeValue(fieldPath, c?.rawValue)).filter((v) => v !== null)
+      .map((v) => (fieldPath === "name" || fieldPath === "fatherName" ? v.toUpperCase() : v)));
+    if (distinct.size > 1) errors.push(`${fieldPath}: contradictory candidates (${distinct.size} distinct values)`);
     for (const candidate of candidates) {
+      // Confidence must be present and positive: 0/missing is the author
+      // declining to vouch for the value.
+      if (typeof candidate?.confidence !== "number" || !Number.isFinite(candidate.confidence)
+          || candidate.confidence <= 0 || candidate.confidence > 1) {
+        errors.push(`${fieldPath}: confidence must be a number in (0, 1]`);
+      }
       const raw = candidate?.rawValue;
       if (typeof raw !== "string" || raw.trim() === "") { errors.push(`${fieldPath}: rawValue must be a non-blank string`); continue; }
       const quote = candidate.evidence?.quote;
@@ -230,8 +299,10 @@ export function validateIdentification(output, ocrText, { allowedPaths = ["panNu
       // real date, a name at least one letter. Format-invalid evidence is
       // rejected here, not stored and reconciled later.
       if (normalizeValue(fieldPath, raw) === null) { errors.push(`${fieldPath}: rawValue fails field-format check`); continue; }
-      if ((fieldPath === "name" || fieldPath === "fatherName") && !/[A-Za-z]/.test(raw)) {
-        errors.push(`${fieldPath}: name rawValue must contain a letter`); continue;
+      if ((fieldPath === "name" || fieldPath === "fatherName") && (raw.match(/[A-Za-z]/g) ?? []).length < 2) {
+        // A single letter matches almost any OCR line; not specific
+        // enough to identify a partner.
+        errors.push(`${fieldPath}: name rawValue must contain at least two letters`); continue;
       }
       // Value-quote binding: the quote must contain the value (exact or
       // normalized form) — a generic label quote cannot vouch for a value.
@@ -301,9 +372,17 @@ export function reconcile(application, binding, mappingOutput) {
     throw new TypeError("reconcile: application must carry appliedRuns, partners and conflicts arrays");
   }
   if (!binding?.runId || !binding?.partnerId || !binding?.applicationId || !binding?.slot
-      || !Number.isInteger(binding.generation) || !Number.isInteger(binding.sequence)
+      || !Number.isInteger(binding.generation) || binding.generation < 1
+      || !Number.isInteger(binding.sequence) || binding.sequence < 1
       || !binding.baseRevisions || typeof binding.baseRevisions !== "object" || Array.isArray(binding.baseRevisions)) {
-    throw new TypeError("reconcile: binding requires runId, applicationId, partnerId, slot, integer generation+sequence and per-field baseRevisions (legacy scalar baseRevision is rejected)");
+    throw new TypeError("reconcile: binding requires runId, applicationId, partnerId, slot, generation+sequence >= 1 and per-field baseRevisions (legacy scalar baseRevision is rejected)");
+  }
+  for (const [field, base] of Object.entries(binding.baseRevisions)) {
+    // NaN/Infinity/negative snapshots would silently disable the
+    // stale-base check (every comparison false); reject outright.
+    if (!Number.isInteger(base) || base < 0) {
+      throw new TypeError(`reconcile: baseRevisions.${field} must be a non-negative integer`);
+    }
   }
   if (!mappingOutput || typeof mappingOutput !== "object" || Array.isArray(mappingOutput)) {
     throw new TypeError("reconcile: mappingOutput must be an object");
@@ -313,7 +392,7 @@ export function reconcile(application, binding, mappingOutput) {
   if (app.appliedRuns.includes(runId)) return { application: app, outcome: "duplicate", changes: [], conflictsAdded: [] };
 
   const quarantine = (reason) => {
-    const conflict = { runId, field: "*", kind: "quarantined", reason, partnerId, generation, slot };
+    const conflict = { runId, field: "*", kind: "quarantined", reason, partnerId, generation, slot, documentId, sequence };
     const added = app.conflicts.some((c) => c.runId === runId && c.field === "*") ? [] : [conflict];
     app.conflicts.push(...added);
     app.appliedRuns.push(runId);
@@ -328,12 +407,12 @@ export function reconcile(application, binding, mappingOutput) {
   // Slot-level fencing: each document slot fences its own generation and
   // sequence. A different slot's progress never fences this one.
   partner.slotState ??= {};
-  // Legacy migration: partner-level lastAppliedSequence (pre-slot model)
-  // seeds only the slot it is first observed with, never other slots.
-  if (typeof partner.lastAppliedSequence === "number" && !partner.slotState[slot]) {
-    partner.slotState[slot] = { generation, lastAppliedSequence: partner.lastAppliedSequence };
-    delete partner.lastAppliedSequence;
-  }
+  // Legacy scalar lastAppliedSequence (pre-slot model) carries no slot
+  // identity: seeding whichever slot happens to arrive first would fence
+  // that slot with another slot's progress and leave the true slot
+  // unfenced — order-dependent and wrong either way. Quarantine until a
+  // human migrates it to explicit per-slot state; the scalar is retained.
+  if ("lastAppliedSequence" in partner) return quarantine("legacy-slot-state-unmigrated");
   const slotState = partner.slotState[slot];
   if (slotState && generation < slotState.generation) return quarantine("stale-slot-generation");
   if (slotState && generation === slotState.generation && sequence <= slotState.lastAppliedSequence) {
@@ -342,14 +421,22 @@ export function reconcile(application, binding, mappingOutput) {
 
   const values = partnerValuesFromMapping(mappingOutput);
   const changes = []; const conflictsAdded = [];
+  let blockedByMissingSnapshot = false;
   const addConflict = (field, kind) => {
-    const conflict = { runId, field, kind, partnerId, generation, documentId, slot };
+    const conflict = { runId, field, kind, partnerId, generation, documentId, slot, sequence };
     if (!app.conflicts.some((c) => c.runId === runId && c.field === field)) { app.conflicts.push(conflict); conflictsAdded.push(conflict); }
   };
   for (const field of PARTNER_FIELDS) {
     const extracted = normalizeValue(field, values[field]);
     if (extracted === null) { changes.push({ field, action: "skipped-null" }); continue; }
     const current = partner.fields[field] ?? { value: null, source: "empty", revision: 0, provenance: null, tombstone: false };
+    if (!["empty", "extracted", "manual", "confirmed", "cleared"].includes(current.source)) {
+      // Unknown provenance must fail closed: an unrecognized source is
+      // treated as human intent we cannot see, never as overwritable.
+      addConflict(field, "unknown-source-preserved");
+      changes.push({ field, action: "preserved-unknown-source-conflict" });
+      continue;
+    }
     if (current.tombstone || current.source === "cleared") { changes.push({ field, action: "preserved-cleared" }); continue; }
     if (current.source === "manual" || current.source === "confirmed") {
       if (equalNormalized(field, current.value, extracted)) { changes.push({ field, action: "confirmed-equal" }); continue; }
@@ -362,6 +449,7 @@ export function reconcile(application, binding, mappingOutput) {
     // closed (conflict), never defaults to another field's revision.
     const base = baseRevisions[field];
     if (typeof base !== "number") {
+      blockedByMissingSnapshot = true;
       addConflict(field, "missing-base-revision");
       changes.push({ field, action: "preserved-missing-base-revision-conflict" });
       continue;
@@ -380,7 +468,12 @@ export function reconcile(application, binding, mappingOutput) {
     };
     changes.push({ field, action: current.source === "empty" ? "populated" : "refreshed-extracted" });
   }
-  partner.slotState[slot] = { generation, lastAppliedSequence: Math.max(slotState?.generation === generation ? slotState.lastAppliedSequence : 0, sequence) };
+  // A missing-snapshot delivery must not advance the slot sequence: the
+  // run was not judged against field freshness, so a corrected redelivery
+  // at the same sequence (new runId) must still be able to apply.
+  if (!blockedByMissingSnapshot) {
+    partner.slotState[slot] = { generation, lastAppliedSequence: Math.max(slotState?.generation === generation ? slotState.lastAppliedSequence : 0, sequence) };
+  }
   app.appliedRuns.push(runId);
   return { application: app, outcome: "applied", changes, conflictsAdded };
 }
@@ -399,7 +492,11 @@ export function decideResume(state, status, { now = Date.now() } = {}) {
   if (state.appliedMarker) return { action: "already-applied" };
   const writtenAt = Date.parse(state.intent.writtenAt ?? "");
   const ageMs = Number.isFinite(writtenAt) ? now - writtenAt : Number.POSITIVE_INFINITY;
-  const expired = ageMs >= IDEMPOTENCY_RETENTION_MS; // boundary: at expiry, treat as expired
+  // Boundary: at expiry, treat as expired. A writtenAt far in the future
+  // (clock skew between intent writer and resumer) makes the true age
+  // unknowable — the idempotency record may already be gone — so resolve
+  // by lookup, never by replay. Small skew is tolerated as age ~0.
+  const expired = ageMs >= IDEMPOTENCY_RETENTION_MS || ageMs < -CLOCK_SKEW_TOLERANCE_MS;
   if (!state.receipts?.documentId) {
     return expired
       ? { action: "outcome-unknown-upload-expired", note: "idempotency retention expired: lookup by externalRef and reconcile before any mutation; never re-upload blind" }
@@ -419,6 +516,95 @@ export function decideResume(state, status, { now = Date.now() } = {}) {
     case "failed": case "cancelled": return { action: "stop-terminal", status };
     default: return { action: "poll", note: `unrecognized status ${status}` };
   }
+}
+
+/**
+ * Pure starter decision. The starter is retention-aware exactly like the
+ * resumer: an existing intent (ANY receipts state, including none) is
+ * never overwritten or archived away while unresolved — overwriting an
+ * expired no-receipt intent with a fresh writtenAt was a blind duplicate
+ * upload when the original upload had committed server-side. Same
+ * logical identity -> recover via resume (lookup/reconcile); different
+ * identity while unresolved -> fail closed; archive-and-fresh only after
+ * the prior run applied (that is what makes PHASE0_SEQUENCE=2 intentional
+ * reprocessing work), and a config/content-only change at the same
+ * generation+sequence fails closed because externalRef identity would
+ * collide with the prior logical operation.
+ */
+export function decideStarter(existing, request, { now = Date.now() } = {}) {
+  if (!existing?.intent) return { action: "fresh" };
+  const intent = existing.intent;
+  const binding = intent.binding ?? {};
+  const sameIdentity = intent.seed === request.seed
+    && binding.generation === request.generation
+    && binding.sequence === request.sequence
+    && canonical(intent.pinned ?? null) === canonical(request.pinned ?? null)
+    && intent.contentSha256 === request.contentSha256;
+  if (sameIdentity) {
+    if (existing.appliedMarker) return { action: "already-applied" };
+    if (existing.receipts?.runId) return { action: "already-started", runId: existing.receipts.runId, documentId: existing.receipts.documentId };
+    return { action: "recover-existing-intent", resumeAction: decideResume(existing, null, { now }).action,
+             note: "existing intent unresolved; run resume-poc.mjs (lookup/reconcile) — starter never overwrites intent or resubmits blind" };
+  }
+  if (!existing.appliedMarker) {
+    return { action: "existing-intent-unresolved",
+             note: "a different logical operation is still unresolved (any receipts state); resume or clean it up first — never archive-overwrite an outcome-unknown intent" };
+  }
+  const logicalIdentityChanged = intent.seed !== request.seed
+    || binding.generation !== request.generation
+    || binding.sequence !== request.sequence;
+  if (!logicalIdentityChanged) {
+    return { action: "existing-intent-unresolved",
+             note: "config/content changed at the same generation+sequence; bump PHASE0_SEQUENCE (or generation/seed) so externalRef and idempotency identity differ" };
+  }
+  return { action: "archive-and-fresh" };
+}
+
+/**
+ * Expired-start run adoption: positive identity only. Every pin must be
+ * PRESENT and equal (an absent pin is not a matching pin — the previous
+ * undefined-passes check adopted unrelated unpinned runs), the declared
+ * document type must match, the run must name this document, and it must
+ * have been created at/after the intent was written (within clock-skew
+ * tolerance). Exactly one such run may be adopted; zero or several fail
+ * closed for manual reconciliation. Never blind resubmission.
+ */
+export function selectExpiredStartRun(runs, { pinned, documentId, intentWrittenAt, now = Date.now() } = {}) {
+  const writtenAt = Date.parse(intentWrittenAt ?? "");
+  const candidates = (Array.isArray(runs) ? runs : []).filter((run) => {
+    const eff = run?.effectiveProcessing;
+    if (!run?.id && !run?.fullProcessingRunId && !run?.pipelineRunId) return false;
+    if (["failed", "cancelled"].includes(run.status)) return false;
+    if (run.documentId !== documentId) return false;
+    if (!eff || typeof eff !== "object") return false;
+    if (eff.processingPolicyId !== CONFIG_IDS.processingPolicyId) return false;
+    if (eff.processingPolicyVersion !== pinned?.processingPolicyVersion) return false;
+    if (eff.mappingProfileId !== CONFIG_IDS.mappingProfileId) return false;
+    if (eff.mappingProfileVersion !== pinned?.mappingProfileVersion) return false;
+    if (eff.documentTypeId !== pinned?.documentTypeId) return false;
+    const createdAt = Date.parse(run.createdAt ?? "");
+    if (!Number.isFinite(createdAt) || !Number.isFinite(writtenAt)) return false;
+    if (createdAt < writtenAt - CLOCK_SKEW_TOLERANCE_MS) return false;
+    if (createdAt > now + CLOCK_SKEW_TOLERANCE_MS) return false;
+    return true;
+  });
+  if (candidates.length === 0) return { outcome: "not-found", candidates };
+  if (candidates.length > 1) return { outcome: "ambiguous", candidates };
+  return { outcome: "unique", run: candidates[0], candidates };
+}
+
+/**
+ * Completion fencing: fencingToken and inputFingerprint must be PRESENT
+ * (non-empty strings) on the claim and equal on the result. Absent on
+ * both sides is not a match.
+ */
+export function verifyCompletionFencing(claim, result) {
+  const errors = [];
+  for (const field of ["fencingToken", "inputFingerprint"]) {
+    if (typeof claim?.[field] !== "string" || claim[field] === "") errors.push(`claim ${field} missing`);
+    else if (result?.[field] !== claim[field]) errors.push(`result ${field} does not match claim`);
+  }
+  return { valid: errors.length === 0, errors };
 }
 
 /**
@@ -454,6 +640,8 @@ export function verifyClaimBinding(state, claim, { authenticatedOrgId } = {}) {
   if (intent && !intent.orgId) errors.push("persisted intent has no orgId (pre-binding state; refusing)");
   if (claim?.stageType !== "information-identification") errors.push(`stageType ${claim?.stageType} is not information-identification`);
   if (!claim?.taskId || claim.taskId !== claim?.packet?.taskId) errors.push("taskId missing or packet taskId mismatch");
+  if (typeof claim?.fencingToken !== "string" || claim.fencingToken === "") errors.push("claim fencingToken missing");
+  if (typeof claim?.inputFingerprint !== "string" || claim.inputFingerprint === "") errors.push("claim inputFingerprint missing");
   const orgs = { claim: claim?.orgId, packet: claim?.packet?.orgId, authenticated: authenticatedOrgId, intent: intent?.orgId };
   if (new Set(Object.values(orgs)).size !== 1 || !orgs.claim) {
     errors.push(`organization mismatch (claim=${orgs.claim} packet=${orgs.packet} authenticated=${orgs.authenticated} intent=${orgs.intent})`);

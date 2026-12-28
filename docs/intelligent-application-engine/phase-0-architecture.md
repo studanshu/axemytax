@@ -2,19 +2,18 @@
 
 Status: Phase 0 (architecture + durable staging POC). Nothing here is
 merged, deployed, or provisioned beyond the namespaced POC config
-described in §10, which was archived after the run. First use case: LLP
-incorporation. The LLP model in §7.1 is taken from the checklist-derived
-specification the user pasted into the AxeMyTax chat (2026-12-27, §10/§18
-of that spec, itself derived from the H Bahety & Co. checklist). The
-checklist PDF itself was **not found** despite searching: `~/workspace/
-user/files` (the CamScanner PDF is a Mahabir invoice), all workspace PDFs
-(maxdepth 5), full-workspace grep for "H Bahety|LLP incorporation
-checklist" (only conversation/memory/doc mentions), memory search, the
-AxeMyTax chat's turns/attachments, and `agent.context_text_segments` via
-muse.db. Until the PDF is re-attached, §7.1 is authoritative-by-spec but
-**provisional against the original document** — fee figures in particular
-are never reproduced here (the spec carries none; the schedule needs CA
-approval before any customer-facing estimate).
+described in §10, which was archived after each run. First use case: LLP
+incorporation. The LLP model in §7.1 is taken from the authoritative
+H Bahety & Co. checklist DOCX supplied by the user (2026-12-28,
+`~/workspace/user/files/LLP_INCORPORATION_CHECKLIST_H_Bahety___Co.docx`),
+parsed programmatically for structure/fields/fee-table/schedule only.
+That file is partially filled with real personal data: no filled value
+is reproduced, committed, or logged anywhere in this PR — §7.1 carries
+field/document/fee structure labels only, and no fee
+figure is reproduced (the fee schedule is capital-dependent business
+configuration needing CA confirmation of currency before any
+customer-facing estimate; registered-office documents likewise need CA
+confirmation — the checklist says they "shall be informed shortly").
 
 Wording cautions that apply throughout: config cleanup is **archived,
 not deleted** (published versions are immutable and remain archived);
@@ -167,8 +166,8 @@ Probe summary (Phase 0 research, 2026-12-27; not re-run in this PR):
 | Local SDK dist version / staging health / document-core commit | 0.18.0 / 0.18.0 / `82d0754` (matched) |
 
 Usage split: the partner form itself should be a **custom form** in the
-site's MK*/data-driven conventions (field model is provisional and
-LLP-specific); reserve `document-core-react` for review/collections
+site's MK*/data-driven conventions (field model is the checklist
+model of §7.1, LLP-specific, with CA-deferred items flagged); reserve `document-core-react` for review/collections
 surfaces where DocumentCore's own DTOs dominate.
 
 ### 4.5 SDK unpublished is a Phase 1 blocker, not a Phase 0 workaround
@@ -231,11 +230,24 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    `(applicationId, partnerId, slot, generation, sequence,
    baseRevisions-per-field)`, authenticated org, content hash, pinned
    config versions, deterministic idempotency keys, opaque `externalRef`
-   (identity includes generation+sequence). No network before this
-   commits. All mutations of one application/job aggregate run under one
-   fenced lock/lease — starter, resumer, cleanup and worker completion
-   share it; ownership is validated before each external mutation, and
-   stale-lease takeover is atomic (exactly one contender wins).
+   (identity includes generation+sequence). No network *mutation* before
+   this commits — read-only credential/organization verification precedes
+   it (the intent records the authenticated org), and the starter is
+   retention-aware exactly like the resumer: an existing unresolved
+   intent in any receipts state is recovered by lookup/reconcile, never
+   overwritten with a fresh timestamp or resubmitted blind. All
+   mutations of one application/job aggregate run under one fenced
+   lock/lease — starter, resumer, cleanup, bootstrap and worker
+   completion share it, heartbeat for the whole hold, and ownership is
+   validated before each external mutation and each local-state write.
+   Stale takeover is an atomic rename (exactly one contender wins the
+   rename; the moved owner is verified, mismatch restores best-effort
+   and fails closed — a third process claiming in the restore window
+   displaces the fresh owner, whose fencing then aborts it before
+   mutating; availability, not mutual exclusion, is what that window
+   costs). The POC lock claims its owner record atomically (staging dir
+   + rename), so no empty lock is ever visible; an aged empty/corrupt
+   legacy lock is still takeover-able.
 2. **Deterministic keys**: `hash(logical operation + application +
    partner + slot + generation + sequence + content hash + pinned
    versions)`, namespaced per operation (upload ≠ start). Same logical
@@ -253,7 +265,11 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    start with the **same** key and detect new-vs-deduped runId from the
    replayed acceptance; at/after expiry the record may be gone, so first
    look up the document's existing runs and adopt only a uniquely
-   identified run matching the persisted pins — never blind resubmission.
+   *positively* identified run — every pin present and equal (an absent
+   pin is not a matching pin), declared document type matching, run
+   naming this document, created at/after the intent (clock-skew
+   tolerance) — never blind resubmission. A `writtenAt` far in the
+   future (clock skew) resolves by lookup too, never by replay.
 5. **Poll** from Cloud Tasks (status only): bounded attempts, exponential
    backoff with jitter, `Retry-After` honored, per-job max duration →
    escalate to a human-visible `needs-attention` state. Polling
@@ -275,7 +291,13 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    after verifying org (actual authenticated organization, server-stamped
    on the claim and cross-checked against the persisted intent — never an
    optional env var), document, run, task and stage type against the
-   persisted binding; any mismatch fails closed. In a shared org this is
+   persisted binding; fencing token and input fingerprint must be
+   present on the claim and equal on the result (absent on both sides is
+   not a match); any mismatch fails closed. Every credential is bound,
+   not only org-admin: the consumer credential's org is read back by a
+   server read scoped to it, and the worker credential's org by fetching
+   the task packet under the worker credential itself — mismatch or
+   unverifiable fails closed before completion. In a shared org this is
    what stops completing another application's task.
 
 Statuses handled explicitly: `uploaded`, `waiting`, `queued`,
@@ -331,40 +353,92 @@ generation, sequence, baseRevisions-per-field)`. Rules (all POC-tested):
 - Invalid extracted shapes are unresolved, never stored: PAN must match
   the 5-letter/4-digit/1-letter shape after normalization, DOB must be a
   real calendar date, object/array values are rejected not coerced.
+- Binding validation fails closed: generation/sequence ≥ 1, per-field
+  snapshots non-negative integers (NaN would silently disable the
+  stale-base check), a field with an unrecognized `source` is preserved
+  with an `unknown-source-preserved` conflict (never treated as
+  overwritable), and a missing-snapshot delivery does not advance the
+  slot sequence (a corrected redelivery at the same sequence can still
+  apply). Legacy partner-level scalar `lastAppliedSequence` carries no
+  slot identity, so it quarantines (`legacy-slot-state-unmigrated`,
+  scalar retained) until a human migrates it to per-slot state —
+  seeding whichever slot arrives first would be order-dependent.
+- Identification evidence specificity: contradictory candidates for one
+  field, confidence missing/zero/out-of-range, and single-letter names
+  are rejected in the completion path, alongside the verbatim-quote and
+  value-quote binding checks.
 
-### 7.1 LLP model (checklist-derived spec; PDF not located — see header)
+### 7.1 LLP model (H Bahety & Co. checklist DOCX, structure only)
 
-Business information: proposed full LLP name, main objects (manual entry
-+ optional AI-assisted drafting; checklist requests at least three
-paragraphs), proposed capital contribution, registered office address in
-India. Dynamic partners (no hardcoded maximum; initial validation
-minimum two designated partners): legal name (first/middle/last),
-father's name, nationality, date/place of birth, gender, DIN, PAN,
-passport number, driving licence number, permanent address, present
-address or same-as-permanent, phone/mobile/email, occupation,
-educational qualification, years at present address, passport-size
-photograph, role (partner/designated partner), individual capital
-contribution, existing DSC availability. Capital: per-partner
-contribution records, allocated/remaining/percentage computed with
-deterministic decimal-safe arithmetic; percentages are not profit-sharing
-ratios. Documents (configuration, alternatives distinguished from
-mandatory): for resident individuals PAN, passport identity proof,
-Aadhaar, and recent utility bill or bank statement address proof;
-registered-office document set unspecified in the attachment — CA
-confirmation required. Existing completed checklists may be imported
-(repeated partner records presented for association, never auto-created
-from uncertain extraction). Fees: versioned business configuration only
-(name availability, incorporation, Form 3, stamp duty, DSC per
-individual, GST treatment; estimated government fees/stamp duty kept
-separate from fixed professional charges; schedule not verified current;
-CA approval before any customer-facing estimate; timeline is an
-estimate, never a guaranteed date). No fee figure is hardcoded in UI or
-in this document.
+Source: the authoritative checklist DOCX (see header), parsed for
+structure only; no filled value from it appears here. Where the
+checklist is silent or defers ("shall be informed shortly"), that is
+recorded as a CA-confirmation item, not filled in by assumption.
+
+Business information (checklist table 1): proposed full name of the LLP;
+main objects of the proposed LLP (at least three paragraphs; manual
+entry + optional AI-assisted drafting); proposed capital contribution
+of the LLP (total); proposed capital contribution held by each partner
+(per-partner amounts — allocated/remaining/percentage computed with
+deterministic decimal-safe arithmetic; percentages are not
+profit-sharing ratios); registered office address in India (documents
+required "shall be informed shortly" per the checklist — CA confirmation
+required before encoding a document set); designated partners of the
+LLP, minimum two (dynamic partner list, no hardcoded maximum; initial
+validation minimum two designated partners, role partner/designated
+partner per person).
+
+Per-partner DIN table (checklist table 2, one column per designated
+partner, fields required to obtain DIN): name of director (first/
+middle/last), father's name (first/middle/last), nationality, date of
+birth, place of birth, gender, DIN if already available, income-tax PAN
+if available, passport number, driving licence number, permanent
+residential address (city, state, country, PIN/ZIP), present
+residential address (same components, or same-as-permanent), phone
+number, mobile number, e-mail ID, occupation, years residing at present
+address, educational qualification, passport-size photograph
+(GIF/JPEG). Existing-DSC availability is captured per partner because
+the fee table waives DSC charges when a digital signature is already
+obtained (below).
+
+Resident-individual documents (checklist table 3, "documents required
+for resident Director for preparation of incorporation documents"):
+PAN card; ID proof (passport); address proof (Aadhaar **and** latest
+utility bill/bank statement). Alternatives vs mandatory distinctions
+beyond this list, non-resident document sets, and the registered-office
+set are not specified in the checklist — CA confirmation required.
+Existing completed checklists may be imported (repeated partner records
+presented for association, never auto-created from uncertain
+extraction).
+
+Fee structure (checklist table 4, "fee structure towards incorporation
+of LLP"): a two-column table — particulars × capital contribution —
+i.e. amounts are a function of the LLP's capital contribution, held as
+versioned business configuration, never hardcoded in UI or this
+document and never reproduced from the filled checklist. Rows: ROC
+filing fee on name availability; professional fee for name
+availability; ROC filing fee on incorporation including PAN & TAN
+filing fee; ROC filing fee on Form 3; stamp duty fee on LLP agreement;
+professional fee for incorporation; DSC application fee per individual;
+DSC processing fee per individual. Footnotes: ROC filing fee / stamp
+duty fee vary based on capital contribution; DSC charges not applicable
+if digital signature already obtained. Estimated government fees/stamp
+duty stay separate from fixed professional charges; whether amounts are
+tax-inclusive and whether the schedule is current need CA approval
+before any customer-facing estimate.
+
+Schedule (checklist table 5, "schedule for incorporation" — particulars
+× date of completion, durations are estimates, never guaranteed dates):
+digital signature (days from receipt of ID & address proof of the
+applicant); name availability (working days from filing of form);
+obtaining certificate of incorporation from MCA (working days from
+filing of form). Exact day counts are configuration confirmed with the
+CA, not reproduced here.
 
 ### 7.2 Conflict retrieval and comparison contract
 
 Conflicts persist **ids and kinds only** (`runId, field, kind, partnerId,
-generation, slot, documentId`) — never raw identity values, so conflict
+generation, slot, documentId, sequence` — quarantine conflicts included) — never raw identity values, so conflict
 records are safe to list, index and log. Retrieval for resolution is a
 backend operation, authorized and field-projected per role: it returns
 the conflict, the field's current value+source+revision, and the
@@ -479,6 +553,34 @@ resume already-applied. Cleanup: document soft-deleted, config v2
 archived, worker queue empty. SDK 0.18.0 = document-core `82d0754`.
 Offline tests after fixes: 51/51 POC (incl. script-level concurrency/
 crash against a fake SDK), 20/20 site node tests; `src/` untouched.
+
+### Rerun after review round 2 (2026-12-28, staging)
+
+Independent round-2 review (NOT READY: starter retention bypass,
+expired-start adoption identity, absent fencing tokens + consumer/worker
+credential orgs, lock crash point; plus P2s and the checklist DOCX) was
+fixed as classes with script-level regression tests
+(`test/review-round2.test.mjs`), then the POC re-run end-to-end on
+staging, seed `phase0-003`, config **v3** (v1/v2 stay archived):
+bootstrap created+published v3, re-run already-published-identical,
+use-case count 0 unchanged; consumer-credential org verified by server
+read in `clients()`. Document `doc_9b2054a26eb240eb8edcb3630906e5a5`
+(upload deduplicated — same synthetic content), run
+`run_2db88de971ed48bbbabecd50c03c75e7`, starter exited, resume →
+`awaiting-agent` (exit 3), task `task_bbd1d91d502e24f64376562806f01f8f`
+claimed, identification authored only from packet OCR, completion only
+after org/document/run binding + present-and-equal fencing tokens +
+worker-credential task read-back + evidence validation; resume →
+`complete`, mapping `map_2f1ce7514109a725b2d5f1e29602ba1e` reconciled
+(populated / manual-preserved-conflict / confirmed-preserved-conflict /
+preserved-cleared; duplicate `duplicate`), third resume
+already-applied. Cleanup: document soft-deleted, config v3 archived,
+worker queue empty. Limits unchanged: declared type (classification
+skipped), deterministic mapping, synthetic text-layer PDF,
+interactive-agent worker (unattended operation unproven), local state
+file (Firestore/browser-close unexercised), polling hook disabled,
+outcome-unknown/expired branches exercised against the fake SDK at
+script level, not against staging.
 Limits unchanged: declared type (classification skipped), deterministic
 mapping, synthetic text-layer PDF, interactive-agent worker, local state
 file (Firestore/browser-close unexercised), polling hook disabled.
@@ -486,28 +588,26 @@ file (Firestore/browser-close unexercised), polling hook disabled.
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image
 OCR quality, classification stage, AI mapping, manual-review branch
-against staging, outcome-unknown branches against staging (unit-tested
-decisions only), full CRA build with document-core-react, any real
-document or real client data.
+against staging, outcome-unknown/expired branches against staging
+(script-level fake-SDK + unit only), full CRA build with
+document-core-react, any real document or real client data.
 
 ## 11. Open decisions
 
-1. H Bahety & Co. LLP checklist PDF still not located (searched surfaces
-   listed in the header); §7.1 follows the checklist-derived spec the
-   user pasted 2026-12-27. Re-attach the PDF to verify §7.1 against the
-   original, especially fees.
-2. CA confirmations: registered-office document set, government/professional
-   fees and payment flow, Aadhaar handling (collect or not, masking,
-   retention).
-3. Production AI-agent operator (who/what runs worker-pull stages
+1. CA confirmations on the checklist model (§7.1, from the authoritative
+   DOCX): registered-office document set (checklist defers it), fee
+   schedule currency + tax treatment + payment flow, schedule day
+   counts, non-resident document sets, Aadhaar handling (collect or
+   not, masking, retention).
+2. Production AI-agent operator (who/what runs worker-pull stages
    unattended; polling hook stays disabled until decided and live).
-4. SDK publishing + `.npmrc` token refresh (owner action) — Phase 1
+3. SDK publishing + `.npmrc` token refresh (owner action) — Phase 1
    blocker for a clean backend install.
-5. Durable AxeMyTax DocumentCore org + secret storage provisioning
+4. Durable AxeMyTax DocumentCore org + secret storage provisioning
    (before any real data).
-6. `min-instances` for the backend (+~$9.86/month) vs cold starts.
-7. Email provider for invitations/notifications.
-8. Backend repo creation and the `/api/*` Vercel rewrite (Phase 1).
+5. `min-instances` for the backend (+~$9.86/month) vs cold starts.
+6. Email provider for invitations/notifications.
+7. Backend repo creation and the `/api/*` Vercel rewrite (Phase 1).
 
 ## 12. Phases 1–9 acceptance criteria (sketch, each gated)
 
@@ -516,8 +616,8 @@ document or real client data.
   Firestore deny-all, `/api/*` rewrite from a preview frontend.
   Accept: unauthenticated/cross-application probes behave as not-found;
   idle cost observed, not assumed.
-- **Phase 2 — Applications + partners CRUD**: provisional model behind
-  the checklist flag, field records with revision/provenance/tombstone,
+- **Phase 2 — Applications + partners CRUD**: checklist model (§7.1)
+  behind CA-confirmation flags for the deferred items, field records with revision/provenance/tombstone,
   invitations (hashed + verified email + transactional claim).
   Accept: invitation race/replay tests; A→B→A generation fencing tests.
 - **Phase 3 — Durable DocumentCore orchestration**: §6 protocol on
@@ -533,9 +633,9 @@ document or real client data.
   the broaden-peers PR + CI leg; manual-review branch wired.
   Accept: CRA build + browser exercised; awaiting-manual-review stops
   and surfaces.
-- **Phase 6 — Checklist-complete LLP model**: replace provisional model
-  with the H Bahety & Co. checklist; CA confirmations (§11.2) encoded.
-  Accept: CA sign-off recorded; no provisional field remains unlabeled.
+- **Phase 6 — Checklist-complete LLP model**: encode the H Bahety & Co.
+  checklist model (§7.1) in full; CA confirmations (§11.1) encoded.
+  Accept: CA sign-off recorded; no deferred item remains unlabeled.
 - **Phase 7 — Production agent operation**: decided operator runs
   worker-pull stages unattended with bounds/alerts; polling hook
   decision revisited explicitly. Accept: unattended run on synthetic

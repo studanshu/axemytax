@@ -13,32 +13,47 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, FIXTURE_LINES, idempotencyKey, pinnedFor, readJson, sha256, stateLockPath, syntheticPdf } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, pinnedFor, readJson, sha256, stateLockPath, syntheticPdf } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
-import { clients, configVersion, generation, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
+import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
 
 const lock = acquireLock(stateLockPath(stateDir));
 if (!lock.acquired) { console.error("phase0: common state lock held by another starter/resumer/cleanup; exiting"); process.exit(4); }
 process.on("exit", () => lock.release());
+lock.startHeartbeat();
 const existing = readJson(stateFile);
-if (existing?.intent && existing.intent.seed === seed && existing.receipts?.runId) {
-  console.log(JSON.stringify({ action: "already-started", runId: existing.receipts.runId, documentId: existing.receipts.documentId, note: "run resume-poc.mjs; never re-start under a fresh key" }, null, 2));
+// Retention-aware starter (same rule as the resumer): an existing intent
+// in ANY receipts state is never overwritten while unresolved. The
+// previous archive-only-if-receipts rule blindly re-uploaded over an
+// expired no-receipt intent whose upload had committed server-side.
+const pinned = pinnedFor(configVersion);
+const fixturePdf = syntheticPdf(FIXTURE_LINES);
+const fixtureHash = sha256(fixturePdf);
+const decision = decideStarter(existing, { seed, generation, sequence, pinned, contentSha256: fixtureHash });
+if (decision.action === "already-started" || decision.action === "already-applied") {
+  console.log(JSON.stringify({ action: decision.action, runId: existing.receipts?.runId, documentId: existing.receipts?.documentId,
+    note: decision.action === "already-applied"
+      ? "already applied; intentional reprocessing needs a new PHASE0_SEQUENCE/generation/seed"
+      : "run resume-poc.mjs; never re-start under a fresh key" }, null, 2));
   process.exit(0);
 }
-if (existing?.intent && (existing.receipts?.documentId || existing.receipts?.runId)) {
-  // Never overwrite an intent that has receipts: archive it first so the
-  // prior run's evidence and recovery path survive a new fixture seed.
-  const archived = path.join(stateDir, `state.archived-${existing.intent.seed}-${Date.now()}.json`);
+if (decision.action === "recover-existing-intent" || decision.action === "existing-intent-unresolved") {
+  console.error(JSON.stringify({ action: decision.action, resumeAction: decision.resumeAction ?? null, note: decision.note }, null, 2));
+  process.exit(5);
+}
+if (decision.action === "archive-and-fresh") {
+  // Prior run applied; archive its evidence before intentional reprocessing.
+  const archived = path.join(stateDir, `state.archived-${existing.intent.seed}-g${existing.intent.binding?.generation}-s${existing.intent.binding?.sequence}-${Date.now()}.json`);
+  lock.assertOwned();
   renameSync(stateFile, archived);
-  console.error(`phase0: archived prior state with receipts to ${archived}`);
+  console.error(`phase0: archived applied prior state to ${archived}`);
 }
 
-const pinned = pinnedFor(configVersion);
 const application = sampleApplication(seed, generation);
 const partner = application.partners[0];
-const pdf = syntheticPdf(FIXTURE_LINES);
-const contentSha256 = sha256(pdf);
+const pdf = fixturePdf;
+const contentSha256 = fixtureHash;
 const binding = {
   applicationId: application.applicationId, partnerId: partner.partnerId, slot: SLOT,
   generation: partner.generation, sequence,
@@ -65,9 +80,12 @@ const state = {
   },
   application, receipts: {}, appliedMarker: null,
 };
-// Write-ahead: intent is durable before the first network mutation.
+// Write-ahead: intent is durable before the first network MUTATION.
+// (Read-only credential/org verification in clients() precedes it; no
+// external write happens before this commit.)
 lock.assertOwned();
 atomicWriteJson(stateFile, state);
+lock.assertOwned();
 atomicWriteJson(path.join(stateDir, "fixture.pdf.json"), { sha256: contentSha256, bytes: pdf.length, note: "synthetic fixture, format-valid, not verified non-existent; text-layer PDF, scanned-image OCR quality unexercised" });
 
 lock.assertOwned(); // fencing validated BEFORE the external mutation
@@ -75,8 +93,11 @@ const upload = await consumer.documents.upload(
   { file: pdf, fileName: "axemytax-phase0-synthetic-pan.pdf", mimeType: "application/pdf",
     externalRefType: state.intent.externalRef.type, externalRefId: state.intent.externalRef.id,
     metadata: { phase: "axemytax-phase0", synthetic: true } },
-  { idempotencyKey: keys.upload },
+  { idempotencyKey: keys.upload, timeoutMs: REQUEST_TIMEOUT_MS },
 );
+if (upload.document?.orgId && upload.document.orgId !== authenticatedOrgId) {
+  throw new Error(`upload landed in org ${upload.document.orgId}, expected ${authenticatedOrgId}; refusing to continue`);
+}
 state.receipts.documentId = upload.document.id;
 state.receipts.uploadDeduplicated = upload.deduplicated ?? null;
 lock.assertOwned();
@@ -90,7 +111,7 @@ const started = await consumer.fullProcessing.start(upload.document.id, {
   processingPolicyId: CONFIG_IDS.processingPolicyId,
   processingPolicyVersion: pinned.processingPolicyVersion,
   // force deliberately absent: never implicit force.
-}, { idempotencyKey: keys.start });
+}, { idempotencyKey: keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
 state.receipts.runId = started.fullProcessingRunId ?? started.pipelineRunId;
 state.receipts.startStatus = started.status;
 state.receipts.effectiveProcessing = started.effectiveProcessing ?? null;

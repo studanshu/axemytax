@@ -166,3 +166,61 @@ one would be fabrication.
   adoption, polling exhaustion exit 9, wrong-org/unrelated worker claim
   never reaching poll). Fail-before confirmed for key collision on the
   previous head's core (A gen1 == A gen3 key); new code differs.
+
+### 2026-12-28 — Independent review round 2: retention bypass, absent-value identity, lock crash point (Phase 0, PR #7)
+- **Finding:** (1) Starter archived an existing intent only if it had
+  receipts; an expired no-receipt intent whose upload had committed
+  server-side was overwritten with a fresh `writtenAt` and re-uploaded
+  blind — the retention protocol existed only in the resumer. (2)
+  Expired-start adoption treated absent pins as matching
+  (`undefined === undefined`): an unrelated unpinned run would be
+  adopted. (3) Completion fencing passed with tokens absent on both
+  sides; only the org-admin credential's org was ever verified —
+  consumer/worker keys from another org were unbound. (4) Lock claim
+  was mkdir-then-write-owner: a crash (or torn write) left an
+  empty/corrupt lock that aged takeover could never win
+  (`takeover-lost` forever); only the resumer heartbeated. P2s: future
+  `writtenAt` replayed, documented `PHASE0_SEQUENCE=2` reprocessing did
+  not actually work end-to-end, legacy scalar slot migration seeded
+  whichever slot arrived first, NaN `baseRevision`/unknown source/
+  generation 0 accepted, missing snapshot advanced the slot sequence,
+  contradictory/confidence-0/single-letter evidence accepted,
+  quarantine conflicts lacked `documentId`, bootstrap preflight
+  swallowed workspace-read failure as null, cleanup swallowed ownership
+  loss into a per-item error and still wrote evidence, local-state
+  writes unfenced, pinned-object key order forked idempotency keys, and
+  doc claims overreached (§6.1 "no network before intent", takeover
+  wording, "simultaneous" PAN+Aadhaar that was sequential).
+- **Category:** idempotency | authorization/tenancy | concurrency |
+  atomicity/crash | contract | negative testing
+- **Root cause:** absence was treated as agreement wherever identity was
+  compared (absent receipts = nothing happened, absent pin = matching
+  pin, absent token = matching token, absent workspace = unchanged
+  workspace), and each script implemented only the half of the protocol
+  its own happy path needed (starter vs resumer, resumer heartbeat vs
+  everyone else).
+- **Pattern audit:** every absence-comparison in the POC audited —
+  starter/resumer decisions, adoption selection, fencing, claim
+  binding, evidence candidates/confidence, reconcile snapshots/sources/
+  legacy state, bootstrap preflight, cleanup error handling; every
+  script now heartbeats, bounds external calls with timeouts, and
+  fences local-state writes; every credential (org-admin/consumer/
+  worker) is org-bound by a server read scoped to it. Checklist §7.1
+  rebuilt from the authoritative H Bahety & Co. DOCX structure only
+  (partially filled with real personal data — no filled value copied,
+  committed, or logged; diff grepped for digit/name leakage).
+- **Prevention:** invariants updated (retention-aware starter, positive
+  adoption identity, per-credential org binding, atomic lock claim +
+  aged empty/corrupt takeover with honest restore-window limits,
+  absence-fails-closed as the stated rule); architecture/README claims
+  downgraded to what probes prove.
+- **Regression test:** `poc/phase0-documentcore/test/review-round2.test.mjs`
+  (21 tests: decideStarter matrix, positive-identity adoption incl.
+  unpinned-run probe, absent-token fencing, empty/corrupt lock takeover
+  + 8-way race, heartbeat loss, reconcile/evidence P2s, script-level
+  starter-over-expired-intent with zero duplicate uploads then resume
+  recovery, sequence-2 reprocessing, wrong consumer/worker org never
+  reaching poll, bootstrap preflight failure, cleanup ownership loss).
+  Suite failed on the previous head (new decision exports absent; the
+  script sequences reproduced the reviewer's interleavings), passes
+  after; staging POC re-run end-to-end (seed phase0-003, config v3).

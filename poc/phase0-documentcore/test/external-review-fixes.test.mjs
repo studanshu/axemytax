@@ -87,6 +87,7 @@ test("P1-2 retention boundary: replay inside 24h, lookup/reconcile at and after 
 // ---------- P1-3 worker isolation ----------
 const claimFor = (extra = {}) => ({
   taskId: "task-1", orgId: "document-core-agent-staging", pipelineRunId: "run-1",
+  fencingToken: "fence-1", inputFingerprint: "fp-1",
   stageType: "information-identification",
   packet: { taskId: "task-1", orgId: "document-core-agent-staging", pipelineRunId: "run-1",
             document: { id: "doc-1", type: "pan" } },
@@ -212,6 +213,7 @@ function scriptEnv(dir, extra = {}) {
     DOCUMENT_CORE_BASE_URL: "https://document-core-api-601209013010.asia-south1.run.app",
     DOCUMENT_CORE_ORG_ADMIN_API_KEY: "fake-admin",
     DOCUMENT_CORE_CONSUMER_API_KEY: "fake-consumer",
+    DOCUMENT_CORE_WORKER_CREDENTIAL: "fake-worker",
     FAKE_DC_STATE: path.join(dir, "fake-dc.json"),
     FAKE_POLL_LOG: path.join(dir, "poll.log"),
     PHASE0_POLL_SCRIPT: path.join(pocDir, "test/fixtures/fake-poll.mjs"),
@@ -332,8 +334,10 @@ test("script P1-2 expired start: unique existing run adopted by lookup, no resub
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], config: {},
     documents: [{ id: "doc_fake_1", externalRef: { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" } }],
     runs: [{ id: "run_fake_1", documentId: "doc_fake_1", status: "awaiting-agent",
+             createdAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS).toISOString(),
              effectiveProcessing: { processingPolicyId: "axemytax-phase0-processing", processingPolicyVersion: 1,
-                                    mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1 } }] }));
+                                    mappingProfileId: "axemytax-phase0-pan-to-partner", mappingProfileVersion: 1,
+                                    documentTypeId: "pan" } }] }));
   const resumed = await runScript("resume-poc.mjs", env);
   assert.equal(resumed.code, 3, resumed.stdout + resumed.stderr);
   assert.equal(pocState(dir).receipts.runId, "run_fake_1");
@@ -381,6 +385,9 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
   assert.notEqual(unrelatedRun.code, 0);
   assert.equal(existsSync(path.join(dir, "poll.log")), false);
   // Correctly bound claim completes exactly once.
+  const fake = fakeState(dir);
+  fake.claimPacket = { pipelineRunId: state.receipts.runId, document: { id: state.receipts.documentId, type: "pan" } };
+  writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify(fake));
   writeFileSync(path.join(dir, ".local/claim.json"), JSON.stringify(makeClaim()));
   const ok = await runScript("complete-identification.mjs", env);
   assert.equal(ok.code, 0, ok.stdout + ok.stderr);

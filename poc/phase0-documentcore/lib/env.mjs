@@ -25,9 +25,10 @@ function credentials() {
     baseUrl: process.env.DOCUMENT_CORE_BASE_URL,
     orgAdminApiKey: process.env.DOCUMENT_CORE_ORG_ADMIN_API_KEY,
     consumerApiKey: process.env.DOCUMENT_CORE_CONSUMER_API_KEY,
+    workerCredential: process.env.DOCUMENT_CORE_WORKER_CREDENTIAL,
     orgId: process.env.DOCUMENT_CORE_ORG_ID,
   };
-  if (fromEnv.baseUrl && fromEnv.orgAdminApiKey && fromEnv.consumerApiKey) return fromEnv;
+  if (fromEnv.baseUrl && fromEnv.orgAdminApiKey && fromEnv.consumerApiKey && !process.env.DOCUMENT_CORE_CREDENTIALS_FILE) return fromEnv;
   const file = process.env.DOCUMENT_CORE_CREDENTIALS_FILE;
   if (file) {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -35,6 +36,7 @@ function credentials() {
       baseUrl: fromEnv.baseUrl ?? parsed.apiBaseUrl,
       orgAdminApiKey: fromEnv.orgAdminApiKey ?? parsed.orgAdminApiKey,
       consumerApiKey: fromEnv.consumerApiKey ?? parsed.apiKey,
+      workerCredential: fromEnv.workerCredential ?? parsed.workerCredential,
       orgId: fromEnv.orgId ?? parsed.orgId,
     };
   }
@@ -54,7 +56,28 @@ export async function loadSdk() {
   return { sdk, sdkPath, sdkVersion };
 }
 
-export async function clients() {
+/** Bounded timeout for every external call a POC script makes. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Read back the organization a CONSUMER credential actually authenticates
+ * as, via a server read scoped to that credential (published document-type
+ * discovery; document list as fallback). Unverifiable = fail closed: a
+ * consumer key from another org must never upload into it while the
+ * org-admin workspace check passes for staging.
+ */
+async function consumerOrgId(consumer) {
+  try {
+    const type = await consumer.configuration.documentTypes.get("pan", 1, { timeoutMs: REQUEST_TIMEOUT_MS });
+    if (type?.orgId) return type.orgId;
+  } catch (error) { if (!isNotFound(error)) throw error; }
+  const page = await consumer.documents.list({ limit: 1 }, { timeoutMs: REQUEST_TIMEOUT_MS });
+  const orgId = page?.items?.find((doc) => doc?.orgId)?.orgId;
+  if (!orgId) throw new Error("environment guard: consumer credential organization could not be verified by server read; failing closed");
+  return orgId;
+}
+
+export async function clients({ requireWorker = false } = {}) {
   const { sdk, sdkPath, sdkVersion } = await loadSdk();
   const creds = credentials();
   const override = process.env.PHASE0_ALLOW_NON_STAGING === "1";
@@ -66,14 +89,33 @@ export async function clients() {
   assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, override });
   const config = new sdk.ConfigurationClient({ baseUrl: creds.baseUrl, credential: sdk.orgAdminApiKey(creds.orgAdminApiKey) });
   const consumer = new sdk.ConsumerClient({ baseUrl: creds.baseUrl, credential: sdk.consumerApiKey(creds.consumerApiKey) });
-  const workspace = await config.workspace();
+  const workspace = await config.workspace({ timeoutMs: REQUEST_TIMEOUT_MS });
   const authenticatedOrgId = workspace?.organizationId;
   if (!authenticatedOrgId) throw new Error("environment guard: authenticated organization could not be read from workspace; failing closed");
   assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, orgId: authenticatedOrgId, override });
   if (creds.orgId && creds.orgId !== authenticatedOrgId && !override) {
     throw new Error(`environment guard: configured org ${creds.orgId} != authenticated org ${authenticatedOrgId}; failing closed`);
   }
-  return { sdk, sdkPath, sdkVersion, baseUrl: creds.baseUrl, orgId: authenticatedOrgId, authenticatedOrgId, config, consumer };
+  // Bind EVERY credential, not only org-admin: the consumer key that
+  // uploads/starts must authenticate as the same organization.
+  const consumerOrg = await consumerOrgId(consumer);
+  if (consumerOrg !== authenticatedOrgId) {
+    throw new Error(`environment guard: consumer credential org ${consumerOrg} != authenticated org ${authenticatedOrgId}; failing closed`);
+  }
+  assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, orgId: consumerOrg, override });
+  // Worker credential (completion path): verified per task by a server
+  // read under the credential itself (AgentClient.getTask) in
+  // complete-identification.mjs — pending() carries no org identity.
+  let agent = null;
+  if (creds.workerCredential) {
+    if (typeof sdk.AgentClient !== "function" || typeof sdk.workerCredential !== "function") {
+      throw new Error("environment guard: SDK has no AgentClient/workerCredential; worker org unverifiable, failing closed");
+    }
+    agent = new sdk.AgentClient({ baseUrl: creds.baseUrl, credential: sdk.workerCredential(creds.workerCredential) });
+  } else if (requireWorker) {
+    throw new Error("environment guard: no worker credential (DOCUMENT_CORE_WORKER_CREDENTIAL or credentials-file workerCredential); refusing to complete unverified");
+  }
+  return { sdk, sdkPath, sdkVersion, baseUrl: creds.baseUrl, orgId: authenticatedOrgId, authenticatedOrgId, consumerOrgId: consumerOrg, config, consumer, agent };
 }
 
 export const isNotFound = (error) => error?.status === 404 || error?.statusCode === 404 || error?.code === "not_found" || error?.code === "tenant_mismatch";

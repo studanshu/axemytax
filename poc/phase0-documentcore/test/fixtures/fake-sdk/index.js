@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 export const SDK_VERSION = "0.18.0";
 export const orgAdminApiKey = (k) => k;
 export const consumerApiKey = (k) => k;
+export const workerCredential = (k) => k;
 const stateFile = () => process.env.FAKE_DC_STATE;
 const load = () => { try { return JSON.parse(readFileSync(stateFile(), "utf8")); } catch { return { calls: [], documents: [], runs: [], config: {} }; } };
 const save = (s) => writeFileSync(stateFile(), JSON.stringify(s, null, 2));
@@ -48,7 +49,11 @@ export class ConfigurationClient {
     this.useCases = { listAll: async () => { record({ method: "useCases.listAll" }); return []; } };
   }
   async workspace() {
-    record({ method: "workspace" });
+    const s = record({ method: "workspace" });
+    const failAfter = process.env.FAKE_DC_WORKSPACE_FAIL_AFTER;
+    if (failAfter !== undefined && s.calls.filter((c) => c.method === "workspace").length > Number(failAfter)) {
+      throw Object.assign(new Error("workspace read failed (fake)"), { status: 503 });
+    }
     return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging", resources: {} };
   }
   async validate() { record({ method: "validate" }); return { valid: true, errors: [] }; }
@@ -62,23 +67,42 @@ export class ConsumerClient {
         const deduplicated = Boolean(doc);
         if (!doc) {
           doc = { id: `doc_fake_${s.documents.length + 1}`, idempotencyKey: options.idempotencyKey,
+                  orgId: process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging",
+                  createdAt: new Date().toISOString(),
                   externalRef: { type: input.externalRefType, id: input.externalRefId }, metadata: input.metadata };
           s.documents.push(doc); save(s);
         }
         await delay(Number(process.env.FAKE_DC_UPLOAD_DELAY_MS ?? 0));
-        return { document: { id: doc.id }, deduplicated };
+        return { document: { id: doc.id, orgId: doc.orgId }, deduplicated };
       },
       iterate: async function* () { for (const doc of load().documents) yield structuredClone(doc); },
+      list: async () => { record({ method: "documents.list" }); return { items: structuredClone(load().documents) }; },
+      get: async (id) => {
+        record({ method: "documents.get", id });
+        const doc = load().documents.find((d) => d.id === id);
+        if (!doc) throw notFound();
+        return structuredClone(doc);
+      },
       delete: async (id) => {
         const s = record({ method: "documents.delete", id });
         const doc = s.documents.find((d) => d.id === id);
         if (doc) doc.deletedAt = new Date().toISOString();
         save(s);
+        await delay(Number(process.env.FAKE_DC_DELETE_DELAY_MS ?? 0));
         return { id, deletedAt: doc?.deletedAt ?? null };
       },
       pipelineRuns: async (documentId) => {
         record({ method: "documents.pipelineRuns", documentId });
         return structuredClone(load().runs.filter((r) => r.documentId === documentId));
+      },
+    };
+    this.configuration = {
+      documentTypes: {
+        get: async (id, version) => {
+          record({ method: "consumer.documentTypes.get", id, version });
+          return { id, version: version ?? 1, status: "published",
+                   orgId: process.env.FAKE_DC_CONSUMER_ORG ?? "document-core-agent-staging" };
+        },
       },
     };
     this.fullProcessing = {
@@ -87,9 +111,11 @@ export class ConsumerClient {
         let run = s.runs.find((r) => r.idempotencyKey === options.idempotencyKey);
         if (!run) {
           run = { id: `run_fake_${s.runs.length + 1}`, documentId, idempotencyKey: options.idempotencyKey,
+                  createdAt: new Date().toISOString(),
                   status: process.env.FAKE_DC_STATUS ?? "awaiting-agent",
                   effectiveProcessing: { processingPolicyId: input.processingPolicyId, processingPolicyVersion: input.processingPolicyVersion,
-                                         mappingProfileId: input.mappingProfileId, mappingProfileVersion: input.mappingProfileVersion } };
+                                         mappingProfileId: input.mappingProfileId, mappingProfileVersion: input.mappingProfileVersion,
+                                         documentTypeId: input.declaredDocumentTypeId } };
           s.runs.push(run); save(s);
         }
         await delay(Number(process.env.FAKE_DC_START_DELAY_MS ?? 0));
@@ -105,5 +131,18 @@ export class ConsumerClient {
           panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } } } };
       },
     };
+  }
+}
+
+export class AgentClient {
+  constructor() {}
+  async pending() { record({ method: "worker.pending" }); return { pending: 0, byStage: {} }; }
+  async getTask(taskId) {
+    record({ method: "worker.getTask", taskId });
+    const s = load();
+    const claim = s.claimPacket ?? {};
+    return { taskId, orgId: process.env.FAKE_DC_WORKER_ORG ?? "document-core-agent-staging",
+             pipelineRunId: claim.pipelineRunId, stageType: "information-identification",
+             document: claim.document };
   }
 }

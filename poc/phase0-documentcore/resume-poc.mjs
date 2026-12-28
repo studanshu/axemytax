@@ -10,8 +10,8 @@
 // manual poll loop (interactive agent as external AI worker; unattended
 // production agent operation undecided/unproven). awaiting-manual-review
 // -> stop and surface.
-import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, readJson, reconcile, selectExternalRefMatch, stateLockPath } from "./lib/core.mjs";
-import { clients, stateDir, stateFile } from "./lib/env.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, readJson, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath } from "./lib/core.mjs";
+import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
 const MAX_WALL_MS = boundedInt(process.env.PHASE0_MAX_WALL_MS, { fallback: 5 * 60 * 1000, min: 10_000, max: 15 * 60 * 1000, name: "PHASE0_MAX_WALL_MS" });
@@ -22,6 +22,7 @@ class Exit extends Error { constructor(code){ super(`exit ${code}`); this.code=c
 const lock = acquireLock(stateLockPath(stateDir));
 if (!lock.acquired) { console.error("phase0: common state lock held by another starter/resumer/cleanup; exiting (concurrent writers fail closed)"); process.exit(4); }
 if (lock.stolen) console.error("phase0: stole stale state lock (previous holder presumed crashed)");
+lock.startHeartbeat();
 
 try {
   const state = readJson(stateFile);
@@ -102,7 +103,7 @@ try {
         declaredDocumentTypeId: pinned.documentTypeId, mappingProfileId: CONFIG_IDS.mappingProfileId,
         mappingProfileVersion: pinned.mappingProfileVersion, processingPolicyId: CONFIG_IDS.processingPolicyId,
         processingPolicyVersion: pinned.processingPolicyVersion,
-      }, { idempotencyKey: state.intent.keys.start });
+      }, { idempotencyKey: state.intent.keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
       state.receipts.runId = started.fullProcessingRunId ?? started.pipelineRunId;
       state.receipts.startReplayed = true;
       lock.assertOwned();
@@ -114,21 +115,19 @@ try {
       // could start a second run. Reconcile from the document's existing
       // runs first; adopt only a uniquely identified run matching the
       // persisted pins, otherwise stop. Never blind resubmission.
-      const runs = await consumer.documents.pipelineRuns(state.receipts.documentId, { timeoutMs: 30_000 });
-      const pinned = state.intent.pinned;
-      const candidates = (Array.isArray(runs) ? runs : []).filter((run) => {
-        const eff = run.effectiveProcessing ?? run;
-        return (eff.processingPolicyId === undefined || eff.processingPolicyId === CONFIG_IDS.processingPolicyId)
-          && (eff.processingPolicyVersion === undefined || eff.processingPolicyVersion === pinned.processingPolicyVersion)
-          && (eff.mappingProfileId === undefined || eff.mappingProfileId === CONFIG_IDS.mappingProfileId)
-          && (eff.mappingProfileVersion === undefined || eff.mappingProfileVersion === pinned.mappingProfileVersion)
-          && !["failed", "cancelled"].includes(run.status);
+      const runs = await consumer.documents.pipelineRuns(state.receipts.documentId, { timeoutMs: REQUEST_TIMEOUT_MS });
+      // Positive identity only: pins present+equal, declared type,
+      // document identity, created at/after intent. An unpinned
+      // unrelated run is never adopted (absent pin != matching pin).
+      const selection = selectExpiredStartRun(runs, {
+        pinned: state.intent.pinned, documentId: state.receipts.documentId,
+        intentWrittenAt: state.intent.writtenAt,
       });
-      if (candidates.length !== 1) {
-        console.error(`phase0: expired start outcome-unknown: ${candidates.length} candidate runs for document; stop for manual reconciliation (do NOT resubmit)`);
+      if (selection.outcome !== "unique") {
+        console.error(`phase0: expired start outcome-unknown: ${selection.candidates.length} positively-identified candidate runs (${selection.outcome}); stop for manual reconciliation (do NOT resubmit)`);
         throw new Exit(5);
       }
-      state.receipts.runId = candidates[0].fullProcessingRunId ?? candidates[0].pipelineRunId ?? candidates[0].id;
+      state.receipts.runId = selection.run.fullProcessingRunId ?? selection.run.pipelineRunId ?? selection.run.id;
       state.receipts.recoveredAfterRetentionExpiry = true;
       lock.assertOwned();
       atomicWriteJson(stateFile, state);

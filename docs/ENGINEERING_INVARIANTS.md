@@ -30,18 +30,29 @@ marked, until the backend repo exists and proves them.
 ## Phase 0 POC (enforced in `poc/phase0-documentcore/`, disposable)
 
 - Write-ahead intent is persisted (atomic temp+fsync+rename, mode 0600)
-  before any network call; receipts after each step. Enforced:
-  `run-poc.mjs`, `lib/core.mjs:atomicWriteJson`. Verified: POC run
-  2026-12-27 + `test/core.test.mjs` atomic-write/write-ahead tests.
+  before any network *mutation* (read-only credential/org verification
+  precedes it); receipts after each step. The starter is retention-aware
+  like the resumer: an existing unresolved intent in any receipts state
+  is recovered by lookup/reconcile, never overwritten; archive-and-fresh
+  only after applied with a changed logical identity. Enforced:
+  `run-poc.mjs`, `lib/core.mjs:atomicWriteJson/decideStarter`. Verified:
+  staging reruns + script-level expired-no-receipt starter probe
+  (`test/review-round2.test.mjs`).
 - Idempotency keys are deterministic, namespaced per operation, and bound
   to logical-operation identity (generation + run sequence): retries
   replay, intentional reprocessing differs, A(gen1)→B(gen2)→A(gen3) never
   collides. Outcome-unknown recovery is retention-aware: same-key replay
   inside the 24h horizon, externalRef/run lookup + reconcile at/after
-  expiry, never blind resubmission or a fresh key. Enforced:
-  `lib/core.mjs:idempotencyKey/decideResume/selectExternalRefMatch`,
-  `resume-poc.mjs`. Verified: boundary probes (injected clock) +
-  script-level crash tests (kill -9 after server commit) + staging rerun.
+  expiry, never blind resubmission or a fresh key. Expired-start
+  adoption requires positive identity (pins present+equal, declared
+  type, document, created-at/after-intent); future `writtenAt` beyond
+  clock-skew tolerance resolves by lookup, never replay; keys are
+  canonical-JSON encoded (pinned key order cannot fork identity).
+  Enforced: `lib/core.mjs:idempotencyKey/decideResume/decideStarter/
+  selectExternalRefMatch/selectExpiredStartRun`, `resume-poc.mjs`,
+  `run-poc.mjs`. Verified: boundary/skew probes (injected clock) +
+  script-level crash tests (kill -9 after server commit) + unpinned-run
+  adoption probe + staging reruns.
 - Config bootstrap is discover-first with content-hash comparison and
   fails closed on drift; org defaults and use-case bindings are never
   touched (hash-snapshotted before/after). Enforced:
@@ -57,35 +68,56 @@ marked, until the backend repo exists and proves them.
   confirmed-preserved-conflict / preserved-cleared / duplicate).
 - Identification evidence is bound to its value: required fields present,
   every quote a verbatim OCR substring containing the rawValue (exact or
-  normalized), minimum specificity. Enforced in the completion path
-  itself (`complete-identification.mjs` refuses to complete on invalid
-  evidence), not only documented. Verified: P1-2 regression probes +
-  staging manual poll.
+  normalized), minimum specificity (no single-letter names), no
+  contradictory candidates, confidence present and in (0, 1]. Enforced
+  in the completion path itself (`complete-identification.mjs` refuses
+  to complete on invalid evidence), not only documented. Verified:
+  regression probes + staging manual polls.
 - Environment-confusion guard: mutating POC scripts fail closed unless
-  base URL = allowlisted staging, SDK = 0.18.0, org (when known) =
-  staging org; explicit `PHASE0_ALLOW_NON_STAGING=1` override only.
+  base URL = allowlisted staging, SDK = 0.18.0, and EVERY credential
+  (org-admin workspace read-back, consumer server read scoped to the
+  consumer key, worker task read-back under the worker credential at
+  completion) authenticates as the staging org; unverifiable fails
+  closed; explicit `PHASE0_ALLOW_NON_STAGING=1` override only.
   Enforced: `lib/env.mjs:clients` + `lib/core.mjs:assertStagingEnvironment`.
-  Verified: P1-3 guard tests.
+  Verified: guard tests + script-level wrong-consumer/wrong-worker-org
+  probes (poll never invoked) + staging rerun.
 - ONE common lock (`state.lock`) covers every mutation of the same POC
-  state (starter/resumer/cleanup/bootstrap/completion); ownership is
-  token-checked, heartbeat/release/assertOwned reject stale owners, and
-  assertOwned is validated BEFORE every external mutation. Stale
-  takeover (30 min silence) is an atomic rename: exactly one contender
-  wins. Enforced: `lib/core.mjs:acquireLock/stateLockPath` + all scripts.
-  Verified: script-level starter-vs-resumer/cleanup concurrency, 8-way
-  stale-takeover race, stale-owner probes.
+  state (starter/resumer/cleanup/bootstrap/completion); every holder
+  heartbeats for the whole hold, ownership is token-checked,
+  heartbeat/release/assertOwned reject stale owners, assertOwned is
+  validated BEFORE every external mutation and every local-state write,
+  and external calls carry bounded timeouts. The owner record is staged
+  + renamed atomically (no empty lock ever visible); stale takeover
+  (30 min silence, aged empty/corrupt legacy lock included) is an atomic
+  rename: exactly one contender wins the rename, moved owner verified,
+  mismatch restores best-effort + fails closed (restore-window third
+  claimant displaces the fresh owner, whose fencing aborts it before
+  mutating — availability cost, not mutual-exclusion loss). Enforced:
+  `lib/core.mjs:acquireLock/stateLockPath` + all scripts. Verified:
+  script-level starter-vs-resumer/cleanup concurrency, 8-way takeover
+  races (valid + empty lock), stale-owner and cleanup-ownership-loss
+  probes.
 - Reconciliation checks applicationId, fences ordering per document slot
-  (generation+sequence; PAN+Aadhaar out of order both apply, same-slot
-  stale quarantines), and judges field freshness against per-field
-  baseRevisions snapshots (scalar max-of-revisions removed; missing
-  snapshot fails closed). Verified: P1-4 class probes.
+  (generation+sequence ≥ 1; PAN+Aadhaar completing sequentially out of
+  order both apply, same-slot stale quarantines), and judges field
+  freshness against per-field baseRevisions snapshots (scalar
+  max-of-revisions removed; NaN/negative snapshots rejected; missing
+  snapshot fails closed without advancing the slot sequence; unknown
+  field source preserved with conflict; legacy scalar slot state
+  quarantines for manual migration, never order-dependent seeding).
+  Conflicts (quarantine included) persist documentId. Verified:
+  reconciliation class probes.
 - Worker completion is bound to the persisted document+run and the actual
   authenticated organization (server-stamped claim org cross-checked
-  against workspace identity and persisted intent org); any
-  org/document/run/task/type mismatch fails closed before completion.
-  Enforced: `lib/core.mjs:verifyClaimBinding`, `complete-identification.mjs`,
-  `lib/env.mjs:clients` (authenticated org read-back). Verified: unit +
-  script-level wrong-org/unrelated-document probes (poll never invoked).
+  against workspace identity and persisted intent org); fencing token +
+  input fingerprint must be present on the claim and equal on the result
+  (absent-on-both is not a match); any org/document/run/task/type
+  mismatch fails closed before completion. Enforced:
+  `lib/core.mjs:verifyClaimBinding/verifyCompletionFencing`,
+  `complete-identification.mjs`, `lib/env.mjs:clients` (per-credential
+  org read-back). Verified: unit + script-level wrong-org/unrelated-
+  document/absent-token probes (poll never invoked) + staging rerun.
 - Polling exhaustion is an explicit non-success outcome (exit 9
   `polling-exhausted`), never silent success. Evidence validation rejects
   empty-normalized values and field-format-invalid values. Verified:

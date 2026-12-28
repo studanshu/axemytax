@@ -57,9 +57,13 @@ export DOCUMENT_CORE_CREDENTIALS_FILE=$HOME/workspace/document-core-agent/creden
 # optional fresh fixture namespace after a cleaned-up run: export PHASE0_FIXTURE_SEED=phase0-002
 # after cleanup archived config v1, a rerun publishes v2 (never resurrects v1):
 # export PHASE0_CONFIG_VERSION=2
-# intentional new processing of the same slot: PHASE0_SEQUENCE=2 (new logical
-# operation); partner replacement: PHASE0_GENERATION=2. Retries reuse the
-# persisted intent — never bump these to escape an outcome-unknown.
+# intentional new processing of the same slot AFTER the prior run applied:
+# PHASE0_SEQUENCE=2 (new logical operation; starter archives the applied
+# state and starts fresh — script-tested). Partner replacement:
+# PHASE0_GENERATION=2. While a prior intent is unresolved (any receipts
+# state) the starter fails closed and directs to resume-poc.mjs; retries
+# reuse the persisted intent — never bump these to escape an
+# outcome-unknown.
 
 node --test test/*.test.mjs   # offline, no credentials needed
 node bootstrap-config.mjs     # discover-first, hash-compare, fail on drift
@@ -93,31 +97,44 @@ Environment guard: every mutating script fails closed unless the base URL
 is the allowlisted staging URL, the SDK version is exactly 0.18.0, and the
 **actual authenticated organization** (read back from the server under the
 org-admin credential, cross-checked against any configured org id) is
-`document-core-agent-staging`. A deliberate non-staging run requires
-`PHASE0_ALLOW_NON_STAGING=1` — reviewed, never routine.
+`document-core-agent-staging`. The consumer credential's org is likewise
+read back by a server read scoped to it, and completion additionally
+requires the worker credential (`DOCUMENT_CORE_WORKER_CREDENTIAL` or the
+credentials file's `workerCredential`) whose org is verified by fetching
+the task packet under it — mismatch or unverifiable fails closed. A
+deliberate non-staging run requires `PHASE0_ALLOW_NON_STAGING=1` —
+reviewed, never routine.
 
 Locking: starter, resumer, cleanup, bootstrap and completion all take the
-ONE common `state.lock`; ownership is token-checked and asserted before
-every external mutation. Stale takeover (30 min heartbeat silence) is an
-atomic rename — exactly one contender wins; a stale owner's
-heartbeat/release/assert are rejected. A crashed holder therefore blocks
-resume until the silence horizon; that is the protocol, not a leak.
+ONE common `state.lock`, heartbeat for the whole hold, and assert
+ownership before every external mutation and every local-state write;
+every external call carries a bounded timeout. The owner record is
+staged and renamed into place atomically, so no empty lock is ever
+visible; an aged empty/corrupt legacy lock is still takeover-able. Stale
+takeover (30 min heartbeat silence) is an atomic rename — exactly one
+contender wins the rename, the moved owner is verified, and a mismatch
+restores best-effort and fails closed (a third process claiming in the
+restore window displaces the fresh owner, whose fencing aborts it before
+mutating). A stale owner's heartbeat/release/assert are rejected. A
+crashed holder therefore blocks resume until the silence horizon; that
+is the protocol, not a leak.
 
 ## Crash points and resume behavior
 
 | Crash point | Persisted before crash | Resume behavior |
 |---|---|---|
-| Before intent write | nothing | Re-run `run-poc.mjs`; no network happened yet |
+| Before intent write | nothing | Re-run `run-poc.mjs`; no network mutation happened yet (read-only org verification may have) |
+| Starter re-run over existing intent (any receipts state, incl. expired no-receipt) | intent (+ maybe receipts) | Starter fails closed and directs to `resume-poc.mjs`; intent is never overwritten/archived while unresolved, so a committed-but-unreceipted upload is recovered by lookup, never duplicated. Archive-and-fresh only after applied (new sequence/generation/seed) |
 | After intent, before/during upload | intent + deterministic keys | Outcome-unknown upload: lookup by `externalRef` (identity includes generation+sequence), adopt only a unique live match, multi-match fails closed; never re-upload; not found → stop for manual reconciliation |
 | After upload, before documentId receipt | intent (+ maybe no receipt) | Same externalRef lookup recovers the documentId |
-| After documentId receipt, before/during start | intent + documentId | Inside 24h retention: replay `fullProcessing.start` with the **same** key. At/after expiry: look up the document's runs, adopt only a uniquely identified run matching the pins; never blind resubmission |
+| After documentId receipt, before/during start | intent + documentId | Inside 24h retention: replay `fullProcessing.start` with the **same** key. At/after expiry (or `writtenAt` far in the future — clock skew): look up the document's runs, adopt only a uniquely *positively* identified run (pins present+equal, declared type, document identity, created at/after intent); an unpinned unrelated run is never adopted; never blind resubmission |
 | After start, before runId receipt | intent + documentId | Same-key replay (inside retention) returns the same runId (deduped, detected — never implicit `force`); expired → run lookup as above |
 | After runId receipt (normal exit) | intent + documentId + runId | `resume-poc.mjs` polls status (bounded iterations + wall clock, Retry-After honored) |
 | While awaiting-agent | runId | Resume exits 3 with the manual-poll instructions; identification completed out-of-band, then resume again |
 | While awaiting-manual-review | runId | Resume stops and surfaces (exit 6); never polls through a human decision |
 | After result fetched, before applied-marker | runId | Re-fetch + reconcile; applied-run registry makes re-delivery a no-op |
 | After applied-marker | marker + reconciled application | Resume reports already-applied; duplicate delivery is a no-op |
-| Concurrent starter/resumer/cleanup | one common `state.lock` + owner token | Second writer fails closed (exit 4); holder heartbeats each poll; steal only after 30 min silence via atomic rename (exactly one contender wins); ex-holder heartbeat/release/assert rejected |
+| Concurrent starter/resumer/cleanup | one common `state.lock` + owner token | Second writer fails closed (exit 4); every holder heartbeats for the whole hold; steal only after 30 min silence via atomic rename (exactly one contender wins the rename; aged empty/corrupt lock also takeover-able); ex-holder heartbeat/release/assert rejected; ownership loss mid-cleanup aborts with no evidence write |
 | Polling bound exhausted | runId + last status | Explicit non-success: exit 9 `polling-exhausted`; state persisted, later resume continues |
 
 Idempotency keys are deterministic:
