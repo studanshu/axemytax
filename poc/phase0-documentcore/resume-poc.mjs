@@ -10,7 +10,7 @@
 // manual poll loop (interactive agent as external AI worker; unattended
 // production agent operation undecided/unproven). awaiting-manual-review
 // -> stop and surface.
-import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, documentCarrierErrors, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath, verifyRunEnvelope, verifyStartAcceptance } from "./lib/core.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, canonical, CONFIG_IDS, decideResume, documentCarrierErrors, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath, verifyRunEnvelope, verifyStartAcceptance } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
@@ -69,7 +69,9 @@ try {
           && (doc.deletedAt === undefined || doc.deletedAt === null)
           && documentCarrierErrors(doc, { expectedOrgId: authenticatedOrgId,
                pinned: state.intent.pinned, externalRef: state.intent.externalRef,
-               requireOrgId: true, ...bindingCtx }).length === 0;
+               requireOrgId: true,
+               uploadIdempotencyKey: state.intent.keys.upload,
+               ...bindingCtx }).length === 0;
         if (coherent) found.push(doc);
         else if (doc.deletedAt === undefined || doc.deletedAt === null) blockers += 1;
         if (found.length + blockers > 1) break; // ambiguity established; stop scanning
@@ -78,7 +80,8 @@ try {
     if (blockers > 0) return { outcome: "ambiguous", matches: found };
     return selectExternalRefMatch(found, state.intent.externalRef,
       { expectedOrgId: authenticatedOrgId, pinned: state.intent.pinned,
-        requireOrgId: true, ...bindingCtx });
+        requireOrgId: true,
+        uploadIdempotencyKey: state.intent.keys.upload, ...bindingCtx });
   };
 
   for (let iteration = 0; iteration <= MAX_ITERATIONS; iteration += 1) {
@@ -235,16 +238,18 @@ try {
           // by ?? and the candidate adopted). The merge below only
           // ADDS carriers the record truly lacks (hasOwn), it never
           // overwrites or fills a present one.
-          const sharedCarriers = ["status", "documentId", "orgId", "tenantId",
-            "organizationId", "applicationId", "partnerId", "slot",
-            "documentTypeId", "declaredDocumentTypeId", "documentTypeVersion",
-            "declaredDocumentTypeVersion", "type", "typeResolution",
-            "pinnedVersions", "externalRef", "effectiveProcessing",
-            "mappingResult", "extraction", "runStatus", "mappingStatus",
-            "mappingRunId", "extractionId", "deletedAt"];
-          const disagrees = sharedCarriers.some((field) =>
-            Object.hasOwn(run, field) && Object.hasOwn(envelope, field)
-            && JSON.stringify(run[field] ?? null) !== JSON.stringify(envelope[field] ?? null));
+          // Every shared carrier, not a named subset (round 9 class):
+          // record/envelope disagreement on any own key poisons the
+          // candidate. Canonical comparison distinguishes absent/null/
+          // NaN/-0 and never throws formatting BigInt/circular into
+          // agreement — unencodable disagreement poisons too.
+          const sharedCarriers = Object.keys(run)
+            .filter((field) => Object.hasOwn(envelope, field));
+          const disagrees = sharedCarriers.some((field) => {
+            try {
+              return canonical(run[field]) !== canonical(envelope[field]);
+            } catch { return true; }
+          });
           if (disagrees) { runs.push(unidentifiable(run)); continue; }
           const merged = { ...run };
           for (const field of ["fullProcessingRunId", "pipelineRunId", "effectiveProcessing"]) {

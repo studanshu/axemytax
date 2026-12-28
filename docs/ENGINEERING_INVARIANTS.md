@@ -289,6 +289,31 @@ marked, until the backend repo exists and proves them.
   DocumentCore/staging contact after the 429 hard stop; staging
   seed phase0-007 completion remains UNVERIFIED (gate item 10
   partial).
+  Round 9: per-surface carrier ALLOWLISTS replace denylist
+  enumeration — the identity judge requires a declared allowlist per
+  surface (acceptance/envelope/adoption/eff+stages+attempts/mapping+
+  input+provenance/extraction+classification/claim/result/packet+
+  input/document/nested document/upload wrapper/heartbeat/bootstrap
+  validation, the last three now core judges, not script subsets);
+  unknown, symbol-keyed, non-enumerable, inherited and non-plain
+  carriers fail closed scoped (an unprobed real carrier is rejected
+  until shape-probed and judged); nested document must positively
+  carry id + type (packet input `documentId` form is the scoped
+  exception); versionless string profile/policy pins are partial
+  identity (`documentType` string stays scoped type-only);
+  `isNotFound` walks the whole error graph bounded/cycle-safe
+  judging code/type/status anywhere; persisted marker outcome must
+  cohere with pan field, slotState, conflict kinds, receipts and
+  marker time as one atomic reconcile write; server timestamps are
+  strict full-ISO and not future; BigInt/circular/throwing-getter
+  carriers judge invalid, never throw; cleanup `allowDeletedAt`
+  never propagates to nested records. Verified:
+  `test/review-round9.test.mjs` (14 tests, 0/14 on bc2a21a,
+  script-level upload/heartbeat/validation/cleanup/state sequences)
+  + full POC 183/183, site 20/20, build green. Round 9 was
+  offline/fake only — no DocumentCore/staging contact after the 429
+  hard stop; staging seed phase0-007 completion remains UNVERIFIED
+  (gate item 10 partial).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

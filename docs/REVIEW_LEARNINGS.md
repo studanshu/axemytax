@@ -569,3 +569,86 @@ one would be fabrication.
   only: no DocumentCore/staging contact after the 429 hard stop;
   staging seed phase0-007 completion remains unverified (gate 10
   partial).
+
+## 2026-12-28 — Round 9 re-review of bc2a21a (NOT READY, no P1; POC 169, site 20 named pass)
+
+- **Finding:** P2-1 foreign carriers still read as valid wherever the
+  denylist had not enumerated the spelling: nested containers
+  (`run`/`pipelineRun`/`application`/`partner`/`org`/`organization`/
+  `tenant`/`workspace`/`task`/`claim`/`mappingRun`/`references`/
+  `metadata`/`context`/`meta`) and flat aliases (`org_id`,
+  `document_id`, `run_id`, `slotId`, `workspaceId`,
+  `environment: "production"`, evil `baseUrl`, `sdkVersion`,
+  `configVersion`, `provider`, `strategy`, `aiProhibited`, `useCase`,
+  `runtimeOverride`, `variant`, `limits`, `extraction`, …) on judged
+  surfaces; empty/type-only/documentId-only/id-only nested `document`
+  partial identity; judge-only upload/heartbeat/bootstrap-validation
+  surfaces allowing nested mapping/extraction/eff/run/references and
+  upload `status: "deleted"`; symbol-keyed and inherited carriers
+  invisible on some surfaces. P2-2 `isNotFound` container enumeration
+  lagged again (`meta`/`context`/`extra`/`response.meta`/`cause.meta`
+  tenant mismatch, `error_code`, symbol/inherited code read as plain
+  not-found). P2-3 persisted marker outcome incoherent with the
+  atomic reconcile write (applied + pan empty/rev0 + `slotState {}`
+  + no `receipts.lastStatus`; quarantined + pan extracted; applied +
+  manual-preserved conflict on panNumber beside pan extracted from
+  the same run; `appliedMarker.at` 2020/2999). Minor: BigInt/circular
+  carriers threw during judge error formatting; cleanup `deletedAt`
+  before `createdAt` and nested deleted identity laundered by the
+  top-level `allowDeletedAt`; acceptance `createdAt` future/year-only;
+  versionless string profile/policy pins.
+- **Category:** authorization/tenancy | contract | state machine |
+  negative testing
+- **Root cause:** denylist enumeration of identity spellings lagged
+  one surface/spelling behind every round; judge-only surfaces kept
+  script-local subsets; nested containers and aliases agreed by
+  omission; marker/field/slot/conflict/receipt shapes were judged
+  separately instead of the atomic reconcile write they persist;
+  error-graph containers were enumerated instead of walking the
+  graph; timestamp parseability was treated as coherence; error
+  formatting assumed JSON-serializable carriers.
+- **Pattern audit:** every judged surface moved to a per-surface
+  carrier allowlist declared at the call site (identity judge fails
+  closed without one): acceptance/envelope/adoption/eff+stages+
+  attempts/mapping+input+provenance/extraction+classification/
+  claim/result/packet+input/document/nested document, plus new core
+  judges for the judge-only upload wrapper, heartbeat and bootstrap
+  validation (scripts no longer keep subsets); neighbouring class
+  audit covered workspace register/summary/defaultPipeline,
+  identification output/candidate/evidence, reconcile binding,
+  starter request, consumer org proof (document-type record and
+  document list), config content comparison, resume adoption merge
+  (every shared carrier compared canonically, not a named subset),
+  and cleanup delete response judged whole without status stripping.
+  Unknown carriers fail closed scoped: a real server carrier not yet
+  shape-probed is rejected until a probe evidences it and a judging
+  rule is added — deliberate, documented in core and README.
+- **Prevention:** per-surface allowlists including shape-probed
+  legitimate carriers (real eff present-null routing carriers, packet
+  input `documentId` form as the scoped exception, heartbeat
+  `running`); symbol/non-enumerable/inherited/non-plain carriers
+  rejected in the shared carrier judge and deep-carrier walk;
+  nested document must positively carry id + type; versionless
+  string profile/policy pins invalid (`documentType` string remains
+  scoped type-only identity like flat `type`); whole-graph bounded
+  cycle-safe `isNotFound` judging code/type/status anywhere;
+  marker/field/slot/conflict/receipt/time coherence mirroring the
+  atomic reconcile write and the fixture field constants; strict
+  full-ISO non-future server timestamps; BigInt/circular/throwing-
+  getter carriers judge invalid via guarded judges and safe
+  formatting, never throw; cleanup `allowDeletedAt` never propagates
+  to nested records and `deletedAt` must cohere with
+  `createdAt`/`updatedAt`.
+- **Regression test:** `poc/phase0-documentcore/test/review-round9.test.mjs`
+  (14 tests importing only exports that existed on bc2a21a; 0/14
+  before the fix, including script-level upload/heartbeat/validation
+  foreign-carrier refusal with poll untouched, cleanup leftover, and
+  incoherent applied-state resume exit 11). No assertion weakened;
+  fixtures strengthened to coherent shapes where they encoded the
+  bug class (canonical applied state in `valid-state.mjs`, round-5
+  hand-built applied state now uses it, round-3 completion result
+  output is the contract `"1"` shape instead of `{}`). Full POC
+  183/183, site 20/20, `CI=false npm run build` green after. Round 9
+  was offline/fake only: no DocumentCore/staging contact after the
+  429 hard stop; staging seed phase0-007 completion remains
+  unverified (gate 10 partial).

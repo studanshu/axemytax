@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, documentCarrierErrors, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, identityContextErrors, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, documentCarrierErrors, EXTERNAL_REF_TYPE, FIXTURE_LINES, idempotencyKey, pinnedFor, pocStateErrors, readStateFile, sha256, stateLockPath, syntheticPdf, uploadReceiptErrors, verifyStartAcceptance } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -123,34 +123,16 @@ const upload = await consumer.documents.upload(
 // receipt names a deleted document (round 5 P2-5: type aadhaar /
 // deletedAt garbage / no externalRef all exited 0).
 const uploadDoc = upload?.document;
-// Full document coherence (round 7 P2-4): every present carrier on the
-// receipt document (tenant/application/slot/status/declared/version/
-// externalRef extra keys) and on the upload wrapper is judged, not a
-// subset.
-const uploadErrors = [
-  ...(isNonEmptyString(uploadDoc?.id) ? [] : ["upload document id absent"]),
-  ...documentCarrierErrors(uploadDoc, { expectedOrgId: authenticatedOrgId, pinned,
-      externalRef: state.intent.externalRef, requireOrgId: true, requireExternalRef: true,
-      applicationId: binding.applicationId, partnerId: binding.partnerId, slot: SLOT }),
-  ...(typeof upload?.deduplicated === "boolean" ? [] : ["upload deduplicated flag absent"]),
-  ...["orgId", "tenantId", "organizationId"].filter((f) =>
-      upload && Object.hasOwn(upload, f) && !presentEqual(upload[f], authenticatedOrgId))
-    .map((f) => `upload.${f} conflicts with authenticated org`),
-  ...(upload && Object.hasOwn(upload, "documentId")
-      && !presentEqual(upload.documentId, uploadDoc?.id)
-      ? ["upload.documentId conflicts with upload.document.id"] : []),
-  // Upload wrapper carriers through the one context judge (round 8
-  // P2-1): flat pins / kind / stage / contract / timestamps /
-  // deletedAt / nested document on the wrapper, not only the doc.
-  ...identityContextErrors(upload, "upload", {
-    expectedOrgId: authenticatedOrgId, pinned,
-    documentId: uploadDoc?.id, externalRef: state.intent.externalRef,
-    applicationId: binding.applicationId, partnerId: binding.partnerId,
-    slot: SLOT, kind: ["upload", "document-upload"], stage: null,
-    stageType: null }),
-  ...(uploadDoc && uploadDoc.deletedAt !== undefined && uploadDoc.deletedAt !== null
-      ? ["upload document deletedAt present non-null"] : []),
-];
+// Full upload-surface judging in core (round 9 P2-1): wrapper and
+// document allowlists, nested mapping/extraction/eff/run/references
+// foreign carriers, upload status, symbol/inherited carriers — not a
+// script-local subset.
+const uploadErrors = uploadReceiptErrors(upload, {
+  expectedOrgId: authenticatedOrgId, pinned,
+  externalRef: state.intent.externalRef,
+  applicationId: binding.applicationId, partnerId: binding.partnerId,
+  slot: SLOT, uploadIdempotencyKey: keys.upload,
+});
 if (uploadErrors.length) {
   throw new Error(`upload receipt identity unproven (${uploadErrors.join("; ")}); refusing to continue`);
 }

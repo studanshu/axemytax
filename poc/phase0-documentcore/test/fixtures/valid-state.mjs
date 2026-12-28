@@ -48,10 +48,33 @@ export const runReceipts = (extra = {}) => ({ documentId: "doc-1", runId: "run-1
   startStatus: "awaiting-agent", effectiveProcessing: effFor(), ...extra });
 export function appliedState(opts = {}) {
   const state = goodState({ ...opts,
-    receipts: runReceipts({ mappingResultId: "map-1", finalStatus: "complete" }) });
+    receipts: runReceipts({ mappingResultId: "map-1", finalStatus: "complete",
+      lastStatus: "complete" }) });
   state.application.appliedRuns = ["run-1"];
   state.appliedMarker = { runId: "run-1", at: new Date().toISOString(),
     outcome: "applied", duplicateOutcome: "duplicate" };
+  // Canonical applied application (round 9 P2-3): marker, extracted
+  // pan, slot sequence, conflicts and receipts are one atomic
+  // reconcile write — the fixture now carries that coherent state
+  // instead of the pre-reconcile fixture application beside a marker.
+  if (!opts.application) {
+    const partner = state.application.partners[0];
+    partner.fields.panNumber = { value: "AAAPZ1234C", source: "extracted",
+      revision: 1, tombstone: false,
+      provenance: { documentId: "doc-1", runId: "run-1",
+        slot: "partner-pan",
+        mappingProfileId: "axemytax-phase0-pan-to-partner",
+        mappingProfileVersion: state.intent.pinned.mappingProfileVersion } };
+    partner.slotState = { "partner-pan": {
+      generation: state.intent.binding.generation,
+      lastAppliedSequence: state.intent.binding.sequence } };
+    const conflict = (field, kind) => ({ runId: "run-1", field, kind,
+      partnerId: state.intent.binding.partnerId,
+      generation: state.intent.binding.generation, documentId: "doc-1",
+      slot: "partner-pan", sequence: state.intent.binding.sequence });
+    state.application.conflicts = [conflict("name", "manual-preserved"),
+      conflict("fatherName", "confirmed-preserved")];
+  }
   return state;
 }
 export const starterRequest = (extra = {}) => {

@@ -4,7 +4,7 @@
 // defaults and no use-case bindings are read for writing or touched —
 // preflight snapshots their hashes before/after and aborts on any change.
 // Published versions are immutable: cleanup archives, never deletes.
-import { acquireLock, atomicWriteJson, configDefinitions, contentHash, identityContextErrors, pinnedFor, presentEqual, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, configDefinitions, contentHash, pinnedFor, presentEqual, safeCarrierShow, sameConfigContent, stateLockPath, validationErrors, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
 import { clients, configVersion, isNotFound, REQUEST_TIMEOUT_MS, stateDir } from "./lib/env.mjs";
 import path from "node:path";
 
@@ -56,7 +56,7 @@ async function ensure(kind, definition, validateKind) {
   // took the create path and published over unknown state). Only the
   // narrow 404 above is discover-first absence.
   if (found && (existing === null || typeof existing !== "object" || Array.isArray(existing))) {
-    throw new Error(`${definition.id}@${configVersion} get returned ${JSON.stringify(existing ?? null)}; failing closed, never create-over-unknown`);
+    throw new Error(`${definition.id}@${configVersion} get returned ${safeCarrierShow(existing ?? null)}; failing closed, never create-over-unknown`);
   }
 
   if (existing) {
@@ -72,42 +72,20 @@ async function ensure(kind, definition, validateKind) {
     }
     if (existing.status === "published") return { id: definition.id, version: configVersion, status: "published", action: "already-published-identical" };
     if (existing.status === "archived") throw new Error(`${definition.id}@${configVersion} is archived (previous POC cleanup). Refusing to resurrect; rerun with PHASE0_CONFIG_VERSION=${configVersion + 1}.`);
-    if (existing.status !== "draft") throw new Error(`${definition.id}@${configVersion} stored status ${JSON.stringify(existing.status ?? null)} is not a known lifecycle state; refusing to publish over it.`);
+    if (existing.status !== "draft") throw new Error(`${definition.id}@${configVersion} stored status ${safeCarrierShow(existing.status ?? null)} is not a known lifecycle state; refusing to publish over it.`);
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
-    // valid:true WITH errors is a failed validation (round 5 P2-3);
-    // present kind/references carriers must agree too (round 6 P2-4).
-    // Extra carriers judged too (round 7 P2-4): a validation naming
-    // another org/record/version or a failed status never validates
-    // this definition, however valid:true reads.
-    const validationCarrierBad = ["orgId", "tenantId", "organizationId"].some((f) =>
-        validation && Object.hasOwn(validation, f)
-        && !presentEqual(validation[f], authenticatedOrgId))
-      || ["id", "recordId", "configId"].some((f) =>
-        validation && Object.hasOwn(validation, f)
-        && !presentEqual(validation[f], definition.id))
-      || (validation && Object.hasOwn(validation, "version")
-          && !presentEqual(validation.version, configVersion))
-      || (validation && Object.hasOwn(validation, "status")
-          && !["valid", "ok", "passed"].includes(validation.status))
-      || (Array.isArray(validation?.references) && validation.references.some((ref) =>
-          ref && typeof ref === "object"
-          && ["orgId", "tenantId", "organizationId"].some((f) =>
-               Object.hasOwn(ref, f) && !presentEqual(ref[f], authenticatedOrgId))))
-      // Flat pins / kind / stage / contract / timestamps / deletedAt /
-      // nested document on the validation record (round 8 P2-1), via
-      // the one context judge; application/document/run carriers are
-      // unjudgeable here and therefore foreign.
-      || identityContextErrors(validation, "validation", {
-           expectedOrgId: authenticatedOrgId, pinned: pinnedFor(configVersion),
-           kind: [validateKind], stage: null, stageType: null }).length > 0;
-    if (validation?.valid !== true || !Array.isArray(validation?.errors) || validation.errors.length > 0
-        || validation.errors.some((e) => typeof e !== "string")
-        || (Object.hasOwn(validation ?? {}, "kind") && validation.kind !== validateKind)
-        || (Object.hasOwn(validation ?? {}, "references") && !Array.isArray(validation.references))
-        || validationCarrierBad) {
-      throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation?.errors ?? validation ?? null)}`);
+    // Full validation-surface judging in core (round 9 P2-1):
+    // allowlist, nested mapping/extraction/eff/run foreign carriers,
+    // references identity, symbol/inherited carriers. valid:true WITH
+    // errors is a failed validation (round 5 P2-3).
+    const validationErrs = validationErrors(validation, {
+      validateKind, definitionId: definition.id, configVersion,
+      expectedOrgId: authenticatedOrgId, pinned: pinnedFor(configVersion),
+    });
+    if (validationErrs.length) {
+      throw new Error(`validation failed for ${definition.id}: ${validationErrs.join("; ")} (${safeCarrierShow(validation?.errors ?? validation ?? null)})`);
     }
     lock.assertOwned();
     const created = await resource.create(definition, { timeoutMs: REQUEST_TIMEOUT_MS });

@@ -51,13 +51,17 @@ if (isNonEmptyString(state.receipts?.documentId)) {
     // Full document coherence (round 7 P2-4): tenant/application/slot/
     // status/declared/version/externalRef-extra carriers judged, not
     // a subset. Status "deleted" is the one coherent status here.
-    const { status: deletedStatus, ...deletedDoc } = deleted ?? {};
+    // No status stripping (round 9 minor): destructuring dropped
+    // symbol/inherited carriers before judging. The delete response
+    // is judged whole; status, when present, must be "deleted", and
+    // the allowDeletedAt allowance never propagates to nested records.
     if (!presentEqual(deleted?.id, state.receipts.documentId)
-        || typeof deleted?.deletedAt !== "string" || !Number.isFinite(Date.parse(deleted.deletedAt))
-        || (deletedStatus !== undefined && deletedStatus !== "deleted")
-        || documentCarrierErrors(deletedDoc, { expectedOrgId: authenticatedOrgId,
+        || typeof deleted?.deletedAt !== "string"
+        || documentCarrierErrors(deleted, { expectedOrgId: authenticatedOrgId,
              pinned: state.intent.pinned, externalRef: state.intent.externalRef,
              documentId: state.receipts.documentId, allowDeletedAt: true,
+             deletedStatusOnly: true,
+             uploadIdempotencyKey: state.intent.keys.upload,
              applicationId: state.intent.binding.applicationId,
              partnerId: state.intent.binding.partnerId,
              slot: state.intent.binding.slot }).length > 0) {

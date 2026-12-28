@@ -776,6 +776,18 @@ upload/heartbeat/validation, versionless/undefined-alias
 `isNotFound`, and persisted-state coherence for receipt flags,
 conflicts and `appliedRuns` (`test/review-round8.test.mjs`, 11
 tests, 0/11 on `56a433d`; full POC 169/169, site 20/20).
+Round 9 addressed the re-review of `bc2a21a` offline/fake only (no
+DocumentCore/staging contact after the 429 hard stop, staging seed
+`phase0-007` completion still unverified, gate item 10 partial):
+per-surface carrier allowlists over denylist enumeration on every
+judged surface including judge-only upload/heartbeat/validation
+core judges, unknown/symbol/inherited carriers failing closed
+scoped until shape-probed, nested-document positive id+type,
+versionless string pin rejection, whole-graph bounded `isNotFound`,
+persisted marker/field/slot/conflict/receipt/time coherence, strict
+non-future server timestamps, and BigInt/circular carriers judging
+invalid without throwing (`test/review-round9.test.mjs`, 14 tests,
+0/14 on `bc2a21a`; full POC 183/183, site 20/20, build green).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

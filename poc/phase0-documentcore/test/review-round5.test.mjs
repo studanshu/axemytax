@@ -36,7 +36,7 @@ import {
 } from "../lib/core.mjs";
 import { isNotFound } from "../lib/env.mjs";
 import { sampleApplication } from "../lib/fixture.mjs";
-import { workspaceFor } from "./fixtures/valid-state.mjs";
+import { appliedState, workspaceFor } from "./fixtures/valid-state.mjs";
 
 const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ORG = "document-core-agent-staging";
@@ -198,11 +198,10 @@ test("R5 minor canonical Date and symbol keys never collapse into {}", () => {
   assert.throws(() => canonical({ m: new Map() }), TypeError);
 });
 test("R5 minor marker outcome/appliedRuns and receipts-without-eff judged", () => {
-  const applied = goodState();
-  applied.receipts = { documentId: "doc-1", runId: "run-1", startStatus: "awaiting-agent",
-    effectiveProcessing: effFor(), mappingResultId: "map-1", finalStatus: "complete" };
-  applied.application.appliedRuns = ["run-1"];
-  applied.appliedMarker = { runId: "run-1", at: new Date().toISOString(), outcome: "applied", duplicateOutcome: "duplicate" };
+  // Coherent applied state via the shared fixture (round 9: marker +
+  // pre-reconcile fixture application is incoherent state, not a
+  // valid applied state; fixture strengthened, assertions unchanged).
+  const applied = appliedState();
   assert.deepEqual(pocStateErrors(applied), []);
   for (const mutate of [
     (s) => { s.appliedMarker.outcome = "garbage"; },

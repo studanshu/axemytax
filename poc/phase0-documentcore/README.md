@@ -230,6 +230,39 @@ document/slot/sequence with kind/field/marker-outcome coherence, and
 `[marker runId]` after it. Regression suite
 `test/review-round8.test.mjs` (11 tests, 0/11 on 56a433d before the
 fix, script-level starter/resume/heartbeat/state sequences included).
+Round 9 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): per-surface carrier
+allowlists replace denylist enumeration. Every judged surface —
+acceptance, envelope, adoption candidate, eff/stages/attempts,
+mapping/input/provenance, extraction/classification, claim/result,
+packet/input, document/nested document, and the judge-only upload
+wrapper, heartbeat and bootstrap validation (now core judges, not
+script-local subsets) — declares its legitimate carriers, including
+shape-probed ones (real eff present-null routing carriers, packet
+input `documentId` form, heartbeat `running`). Unknown carriers
+fail closed scoped: a real server carrier that has not been
+shape-probed is rejected until a probe evidences it and a judging
+rule is added. Symbol-keyed, non-enumerable, inherited and non-plain
+carriers are corrupt; a nested document must positively carry id +
+type; versionless string profile/policy pins are partial identity
+(`documentType` string remains scoped type-only, like flat `type`);
+upload `status: "deleted"` and nested mapping/extraction/eff/run/
+references foreign carriers refuse before any receipt persists or
+poll runs. `isNotFound` walks the whole error graph (bounded,
+cycle-safe) judging code/type/status carriers anywhere, including
+`meta`/`context`/`extra` and `error_code`. Persisted marker outcome
+must cohere with the pan field, slotState, conflict kinds, receipts
+and marker time as the one atomic reconcile write. Server
+timestamps are strict full-ISO and not future (year-only/date-only/
+impossible/future refuse); BigInt/circular carriers judge invalid
+instead of throwing during error formatting; cleanup judges the
+delete response whole (no status stripping), `deletedAt` must
+cohere with `createdAt`/`updatedAt`, and the `allowDeletedAt`
+allowance never propagates to nested records. Regression suite
+`test/review-round9.test.mjs` (14 tests, 0/14 on bc2a21a before the
+fix, script-level upload/heartbeat/validation/cleanup/state
+sequences included; full POC 183/183, site 20/20).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

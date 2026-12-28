@@ -59,7 +59,10 @@ const claimFor = (extra = {}) => ({
   leaseExpiresAt: LEASE, fencingToken: "fence-1", inputFingerprint: "fp-1",
   packet: packetFor(), ...extra,
 });
-const resultFor = (extra = {}) => ({ fencingToken: "fence-1", inputFingerprint: "fp-1", contractVersion: "1", output: {}, ...extra });
+// Coherent contract "1" identification output shape (round 9: an
+// empty output {} is partial identity, not a completion result).
+const resultFor = (extra = {}) => ({ fencingToken: "fence-1", inputFingerprint: "fp-1", contractVersion: "1",
+  output: { contractVersion: "1", fields: {} }, ...extra });
 const stateFor = () => ({ intent: { orgId: ORG, pinned: { ...PINNED } }, receipts: { documentId: "doc-1", runId: "run-1" } });
 const auth = { authenticatedOrgId: ORG };
 
