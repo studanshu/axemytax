@@ -1,0 +1,109 @@
+// File-backed fake DocumentCore SDK for script-level tests. Records every
+// call and resource in FAKE_DC_STATE so tests can assert exactly-once
+// effects across real process crashes/concurrency. Delays apply AFTER
+// recording the resource, reproducing the outcome-unknown crash window
+// (server committed, client never saw the receipt).
+import { readFileSync, writeFileSync } from "node:fs";
+export const SDK_VERSION = "0.18.0";
+export const orgAdminApiKey = (k) => k;
+export const consumerApiKey = (k) => k;
+const stateFile = () => process.env.FAKE_DC_STATE;
+const load = () => { try { return JSON.parse(readFileSync(stateFile(), "utf8")); } catch { return { calls: [], documents: [], runs: [], config: {} }; } };
+const save = (s) => writeFileSync(stateFile(), JSON.stringify(s, null, 2));
+const record = (entry) => { const s = load(); s.calls.push(entry); save(s); return s; };
+const delay = async (ms) => { if (ms > 0) await new Promise((r) => setTimeout(r, ms)); };
+const notFound = () => Object.assign(new Error("not found"), { status: 404 });
+const configKind = (kind) => ({
+  get: async (id, version) => {
+    record({ method: `${kind}.get`, id, version });
+    const rec = load().config[`${kind}:${id}@${version}`];
+    if (!rec) throw notFound();
+    return structuredClone(rec);
+  },
+  create: async (definition) => {
+    const s = record({ method: `${kind}.create`, id: definition.id });
+    const versions = Object.keys(s.config).filter((k) => k.startsWith(`${kind}:${definition.id}@`)).map((k) => Number(k.split("@")[1]));
+    const version = (versions.length ? Math.max(...versions) : 0) + 1;
+    s.config[`${kind}:${definition.id}@${version}`] = { ...structuredClone(definition), version, status: "draft", orgId: "document-core-agent-staging" };
+    save(s);
+    return { id: definition.id, version, status: "draft" };
+  },
+  publish: async (id, version) => {
+    const s = record({ method: `${kind}.publish`, id, version });
+    s.config[`${kind}:${id}@${version}`].status = "published"; save(s);
+    return { id, version, status: "published" };
+  },
+  archive: async (id, version) => {
+    const s = record({ method: `${kind}.archive`, id, version });
+    const rec = s.config[`${kind}:${id}@${version}`];
+    if (!rec) throw notFound();
+    rec.status = "archived"; save(s);
+    return { id, version, status: "archived" };
+  },
+});
+export class ConfigurationClient {
+  constructor() {
+    this.mappingProfiles = configKind("mappingProfiles");
+    this.processingPolicies = configKind("processingPolicies");
+    this.useCases = { listAll: async () => { record({ method: "useCases.listAll" }); return []; } };
+  }
+  async workspace() {
+    record({ method: "workspace" });
+    return { organizationId: process.env.FAKE_DC_ORG ?? "document-core-agent-staging", resources: {} };
+  }
+  async validate() { record({ method: "validate" }); return { valid: true, errors: [] }; }
+}
+export class ConsumerClient {
+  constructor() {
+    this.documents = {
+      upload: async (input, options = {}) => {
+        const s = record({ method: "documents.upload", idempotencyKey: options.idempotencyKey, externalRefId: input.externalRefId });
+        let doc = s.documents.find((d) => d.idempotencyKey === options.idempotencyKey);
+        const deduplicated = Boolean(doc);
+        if (!doc) {
+          doc = { id: `doc_fake_${s.documents.length + 1}`, idempotencyKey: options.idempotencyKey,
+                  externalRef: { type: input.externalRefType, id: input.externalRefId }, metadata: input.metadata };
+          s.documents.push(doc); save(s);
+        }
+        await delay(Number(process.env.FAKE_DC_UPLOAD_DELAY_MS ?? 0));
+        return { document: { id: doc.id }, deduplicated };
+      },
+      iterate: async function* () { for (const doc of load().documents) yield structuredClone(doc); },
+      delete: async (id) => {
+        const s = record({ method: "documents.delete", id });
+        const doc = s.documents.find((d) => d.id === id);
+        if (doc) doc.deletedAt = new Date().toISOString();
+        save(s);
+        return { id, deletedAt: doc?.deletedAt ?? null };
+      },
+      pipelineRuns: async (documentId) => {
+        record({ method: "documents.pipelineRuns", documentId });
+        return structuredClone(load().runs.filter((r) => r.documentId === documentId));
+      },
+    };
+    this.fullProcessing = {
+      start: async (documentId, input, options = {}) => {
+        const s = record({ method: "fullProcessing.start", documentId, idempotencyKey: options.idempotencyKey });
+        let run = s.runs.find((r) => r.idempotencyKey === options.idempotencyKey);
+        if (!run) {
+          run = { id: `run_fake_${s.runs.length + 1}`, documentId, idempotencyKey: options.idempotencyKey,
+                  status: process.env.FAKE_DC_STATUS ?? "awaiting-agent",
+                  effectiveProcessing: { processingPolicyId: input.processingPolicyId, processingPolicyVersion: input.processingPolicyVersion,
+                                         mappingProfileId: input.mappingProfileId, mappingProfileVersion: input.mappingProfileVersion } };
+          s.runs.push(run); save(s);
+        }
+        await delay(Number(process.env.FAKE_DC_START_DELAY_MS ?? 0));
+        return { fullProcessingRunId: run.id, status: run.status, effectiveProcessing: run.effectiveProcessing };
+      },
+      status: async (runId) => {
+        record({ method: "fullProcessing.status", runId });
+        return { status: process.env.FAKE_DC_STATUS ?? load().runs.find((r) => r.id === runId)?.status ?? "awaiting-agent" };
+      },
+      result: async (runId) => {
+        record({ method: "fullProcessing.result", runId });
+        return { status: "complete", mappingResult: { id: "map_fake_1", output: { partner: {
+          panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } } } };
+      },
+    };
+  }
+}

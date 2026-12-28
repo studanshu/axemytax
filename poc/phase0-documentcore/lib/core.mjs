@@ -12,6 +12,11 @@ export const CONFIG_IDS = {
   processingPolicyId: "axemytax-phase0-processing",
 };
 export const PINNED = { documentTypeId: "pan", documentTypeVersion: 1, mappingProfileVersion: 1, processingPolicyVersion: 1 };
+/** Pinned config versions for a POC config version (v1 archived after the
+ * first run; a rerun publishes v2 rather than resurrecting archived v1). */
+export const pinnedFor = (configVersion = 1) => ({ ...PINNED, mappingProfileVersion: configVersion, processingPolicyVersion: configVersion });
+/** DocumentCore idempotency-record retention horizon. */
+export const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /** Canonical JSON (key-order independent) for content hashing/comparison. */
 export function canonical(value) {
@@ -29,18 +34,25 @@ export const sha256 = (input) => createHash("sha256").update(input).digest("hex"
 export const contentHash = (value) => sha256(canonical(value));
 
 /**
- * Deterministic idempotency key for one logical operation. Namespaced by
- * operation so an upload key can never collide with a start key, and bound
- * to fixture/application/partner/slot/content/pinned versions so a retry of
- * the SAME logical work replays while genuinely different work gets a
- * different key. Never mint a fresh key to escape an outcome-unknown.
+ * Deterministic idempotency key for ONE logical operation. Identity =
+ * operation + fixture seed + application/partner/slot + document
+ * GENERATION + run SEQUENCE + content hash + pinned versions. A retry of
+ * the same logical operation (same generation+sequence) replays; an
+ * intentional new processing (new sequence, or partner replaced at a new
+ * generation — including A(gen1) -> B(gen2) -> A(gen3) with identical
+ * content) is a different logical operation and gets a different key.
+ * Never mint a fresh key to escape an outcome-unknown: recovery replays
+ * this key inside the retention horizon and reconciles by lookup after it.
  */
-export function idempotencyKey({ operation, seed, applicationId, partnerId, slot, contentSha256, pinned = PINNED }) {
+export function idempotencyKey({ operation, seed, applicationId, partnerId, slot, generation, sequence, contentSha256, pinned = PINNED }) {
   for (const [name, value] of Object.entries({ operation, seed, applicationId, partnerId, slot, contentSha256 })) {
     if (typeof value !== "string" || value.trim() === "") throw new TypeError(`idempotencyKey: ${name} must be a non-empty string`);
   }
+  for (const [name, value] of Object.entries({ generation, sequence })) {
+    if (!Number.isInteger(value) || value < 1) throw new TypeError(`idempotencyKey: ${name} must be a positive integer (logical-operation identity)`);
+  }
   // JSON-array encoding is unambiguous: no delimiter injection between fields.
-  const parts = ["axemytax-phase0", operation, seed, applicationId, partnerId, slot, contentSha256, pinned];
+  const parts = ["axemytax-phase0", operation, seed, applicationId, partnerId, slot, generation, sequence, contentSha256, pinned];
   return `axemytax-phase0-${operation}-${sha256(JSON.stringify(parts)).slice(0, 40)}`;
 }
 
@@ -63,43 +75,88 @@ export function readJson(file, fallback = null) {
 }
 
 /**
- * Single-resumer lock via atomic mkdir. A second concurrent resumer fails
- * closed. A lock older than staleMs (crashed holder) may be stolen once,
- * loudly, by the caller checking `stolen`.
+ * ONE common lock for every mutation of the same POC state (starter,
+ * resumer, cleanup, bootstrap, completion). Split locks (run.lock vs
+ * resume.lock) let starter+resumer and starter+cleanup mutate the same
+ * state concurrently; atomic file writes do not prevent logical races.
+ */
+export const COMMON_LOCK_NAME = "state.lock";
+export const stateLockPath = (stateDir) => path.join(stateDir, COMMON_LOCK_NAME);
+
+/**
+ * Lock via atomic mkdir + owner token. Second writer fails closed.
+ * Stale takeover is race-safe: contenders first observe the stale owner
+ * token, then rename the lock dir to a unique trash path — rename is
+ * atomic, exactly one contender wins it; losers see ENOENT/EEXIST and
+ * fail closed. The winner verifies the moved dir really is the stale
+ * owner it observed (not a fresh lock created in between); on mismatch
+ * it restores and fails closed. Ownership fencing: heartbeat/release/
+ * assertOwned are token-checked, and callers MUST assertOwned() before
+ * every external mutation, so a holder whose lock was taken over (or
+ * moved) aborts before writing externally, never after.
  */
 export function acquireLock(lockDir, { staleMs = 30 * 60 * 1000, now = Date.now() } = {}) {
   mkdirSync(path.dirname(lockDir), { recursive: true });
   const token = randomUUID();
+  const readOwner = (dir) => { try { return JSON.parse(readFileSync(path.join(dir, "owner.json"), "utf8")); } catch { return null; } };
+  const handle = (stolen, ageMs) => ({
+    acquired: true, stolen, ageMs, token,
+    // Liveness proof, ownership-checked: a stale ex-holder's heartbeat
+    // must not refresh the new owner's lock.
+    heartbeat: () => {
+      if (readOwner(lockDir)?.token !== token) return false;
+      try { const t = new Date(); utimesSync(lockDir, t, t); return true; } catch { return false; }
+    },
+    // Fencing check validated BEFORE an external mutation.
+    assertOwned: () => {
+      if (readOwner(lockDir)?.token !== token) {
+        throw new Error("lock ownership lost (taken over or released); refusing to mutate external state");
+      }
+      return true;
+    },
+    // Release moves the lock aside atomically and verifies the moved
+    // owner is us before deleting; a stolen-from holder can never delete
+    // the new owner's lock.
+    release: () => {
+      if (readOwner(lockDir)?.token !== token) return false;
+      const trash = `${lockDir}.release-${token}`;
+      try { renameSync(lockDir, trash); } catch { return false; }
+      if (readOwner(trash)?.token !== token) {
+        try { renameSync(trash, lockDir); } catch { /* a newer lock exists; leave trash for forensics */ }
+        return false;
+      }
+      rmSync(trash, { recursive: true, force: true });
+      return true;
+    },
+  });
   const claim = (stolen, ageMs) => {
     try {
       writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, token, at: new Date(now).toISOString() }), { mode: 0o600 });
     } catch (error) { rmSync(lockDir, { recursive: true, force: true }); throw error; }
-    return {
-      acquired: true, stolen, ageMs, token,
-      // Holder proves liveness; steal requires silence for staleMs (default
-      // 30 min, >> the resumer's clamped 15-min max wall clock).
-      heartbeat: () => { try { const t = new Date(); utimesSync(lockDir, t, t); return true; } catch { return false; } },
-      // Release only removes the lock if we still own it: a stolen-from
-      // holder can never delete the new owner's lock.
-      release: () => {
-        try {
-          const owner = JSON.parse(readFileSync(path.join(lockDir, "owner.json"), "utf8"));
-          if (owner.token !== token) return false;
-        } catch { return false; }
-        rmSync(lockDir, { recursive: true, force: true });
-        return true;
-      },
-    };
+    return handle(stolen, ageMs);
   };
   try { mkdirSync(lockDir); return claim(false, 0); }
-  catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const age = now - statSync(lockDir).mtimeMs;
-    if (age <= staleMs) return { acquired: false, reason: "held", ageMs: age };
-    rmSync(lockDir, { recursive: true, force: true });
-    mkdirSync(lockDir);
-    return claim(true, age);
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  // Held: steal only after staleMs of silence (heartbeat mtime).
+  let age; let observed;
+  try { age = now - statSync(lockDir).mtimeMs; observed = readOwner(lockDir); }
+  catch { return { acquired: false, reason: "held", ageMs: 0 }; } // vanished mid-check: fail closed, caller retries
+  if (age <= staleMs) return { acquired: false, reason: "held", ageMs: age };
+  const trash = `${lockDir}.stale-${token}`;
+  try { renameSync(lockDir, trash); }
+  catch { return { acquired: false, reason: "takeover-lost", ageMs: age }; } // another contender won the rename
+  const moved = readOwner(trash);
+  if (!observed?.token || moved?.token !== observed.token) {
+    // We moved a lock that is not the stale one we observed (a fresh
+    // owner slipped in). Restore it and fail closed; the fresh owner's
+    // assertOwned fencing covers the brief window.
+    try { renameSync(trash, lockDir); } catch { /* newer lock present; leave trash */ }
+    return { acquired: false, reason: "takeover-lost", ageMs: age };
   }
+  try { mkdirSync(lockDir); }
+  catch { rmSync(trash, { recursive: true, force: true }); return { acquired: false, reason: "takeover-lost", ageMs: age }; }
+  rmSync(trash, { recursive: true, force: true });
+  return claim(true, age);
 }
 
 /**
@@ -166,6 +223,16 @@ export function validateIdentification(output, ocrText, { allowedPaths = ["panNu
       const quote = candidate.evidence?.quote;
       if (typeof quote !== "string" || quote.trim().length < 4) { errors.push(`${fieldPath}: evidence quote too short to be specific`); continue; }
       if (!ocrText.includes(quote)) { errors.push(`${fieldPath}: evidence quote is not a verbatim substring of OCR text`); continue; }
+      // Empty-normalized values ("---", "///") squash to "" and would
+      // "match" any quote; reject before binding.
+      if (squash(raw) === "") { errors.push(`${fieldPath}: rawValue has no alphanumeric content`); continue; }
+      // Field-format checks: a PAN-shaped field must carry a PAN, a DOB a
+      // real date, a name at least one letter. Format-invalid evidence is
+      // rejected here, not stored and reconciled later.
+      if (normalizeValue(fieldPath, raw) === null) { errors.push(`${fieldPath}: rawValue fails field-format check`); continue; }
+      if ((fieldPath === "name" || fieldPath === "fatherName") && !/[A-Za-z]/.test(raw)) {
+        errors.push(`${fieldPath}: name rawValue must contain a letter`); continue;
+      }
       // Value-quote binding: the quote must contain the value (exact or
       // normalized form) — a generic label quote cannot vouch for a value.
       if (!quote.includes(raw) && !squash(quote).includes(squash(raw))) {
@@ -219,45 +286,66 @@ export function partnerValuesFromMapping(output) {
 /**
  * Reconcile one mapping result into the application. Pure: returns a new
  * application object. Invariants (see architecture doc §Reconciliation):
- * manual/confirmed/cleared values are never overwritten by extraction;
- * null/missing extracted values never clear; duplicate run delivery is a
- * no-op via the applied-run registry; conflicts dedupe on (runId, field);
- * partner generation fencing + removed/post-submission quarantine;
- * provenance carries ids only, never raw identity values.
+ * binding applicationId must match the application; ordering fences are
+ * per document SLOT (generation + sequence), so PAN and Aadhaar for the
+ * same partner completing out of order both apply while a stale
+ * generation/sequence for the SAME slot quarantines; field freshness is
+ * judged against per-field baseRevisions snapshots (never a max across
+ * independently-incremented field revisions); manual/confirmed/cleared
+ * values are never overwritten; null never clears; duplicate run
+ * delivery is a no-op; conflicts dedupe on (runId, field); provenance
+ * carries ids only, never raw identity values.
  */
 export function reconcile(application, binding, mappingOutput) {
   if (!application || !Array.isArray(application.appliedRuns) || !Array.isArray(application.partners) || !Array.isArray(application.conflicts)) {
     throw new TypeError("reconcile: application must carry appliedRuns, partners and conflicts arrays");
   }
-  if (!binding?.runId || !binding?.partnerId || typeof binding.baseRevision !== "number") {
-    throw new TypeError("reconcile: binding requires runId, partnerId and numeric baseRevision");
+  if (!binding?.runId || !binding?.partnerId || !binding?.applicationId || !binding?.slot
+      || !Number.isInteger(binding.generation) || !Number.isInteger(binding.sequence)
+      || !binding.baseRevisions || typeof binding.baseRevisions !== "object" || Array.isArray(binding.baseRevisions)) {
+    throw new TypeError("reconcile: binding requires runId, applicationId, partnerId, slot, integer generation+sequence and per-field baseRevisions (legacy scalar baseRevision is rejected)");
   }
   if (!mappingOutput || typeof mappingOutput !== "object" || Array.isArray(mappingOutput)) {
     throw new TypeError("reconcile: mappingOutput must be an object");
   }
   const app = structuredClone(application);
-  const { runId, partnerId, generation, slot, documentId, baseRevision, sequence } = binding;
+  const { runId, applicationId, partnerId, generation, slot, documentId, baseRevisions, sequence } = binding;
   if (app.appliedRuns.includes(runId)) return { application: app, outcome: "duplicate", changes: [], conflictsAdded: [] };
 
-  const partner = app.partners.find((p) => p.partnerId === partnerId);
   const quarantine = (reason) => {
-    const conflict = { runId, field: "*", kind: "quarantined", reason, partnerId, generation };
+    const conflict = { runId, field: "*", kind: "quarantined", reason, partnerId, generation, slot };
     const added = app.conflicts.some((c) => c.runId === runId && c.field === "*") ? [] : [conflict];
     app.conflicts.push(...added);
     app.appliedRuns.push(runId);
     return { application: app, outcome: "quarantined", reason, changes: [], conflictsAdded: added };
   };
+  if (applicationId !== app.applicationId) return quarantine("application-mismatch");
+  const partner = app.partners.find((p) => p.partnerId === partnerId);
   if (!partner) return quarantine("partner-not-found");
   if (partner.removed) return quarantine("partner-removed");
   if (partner.generation !== generation) return quarantine("generation-mismatch");
   if (app.status === "submitted") return quarantine("post-submission");
-  // Run-order fencing: a late older run never overwrites a newer applied run.
-  if (typeof sequence === "number" && typeof partner.lastAppliedSequence === "number" && sequence <= partner.lastAppliedSequence) {
+  // Slot-level fencing: each document slot fences its own generation and
+  // sequence. A different slot's progress never fences this one.
+  partner.slotState ??= {};
+  // Legacy migration: partner-level lastAppliedSequence (pre-slot model)
+  // seeds only the slot it is first observed with, never other slots.
+  if (typeof partner.lastAppliedSequence === "number" && !partner.slotState[slot]) {
+    partner.slotState[slot] = { generation, lastAppliedSequence: partner.lastAppliedSequence };
+    delete partner.lastAppliedSequence;
+  }
+  const slotState = partner.slotState[slot];
+  if (slotState && generation < slotState.generation) return quarantine("stale-slot-generation");
+  if (slotState && generation === slotState.generation && sequence <= slotState.lastAppliedSequence) {
     return quarantine("stale-run-sequence");
   }
 
   const values = partnerValuesFromMapping(mappingOutput);
   const changes = []; const conflictsAdded = [];
+  const addConflict = (field, kind) => {
+    const conflict = { runId, field, kind, partnerId, generation, documentId, slot };
+    if (!app.conflicts.some((c) => c.runId === runId && c.field === field)) { app.conflicts.push(conflict); conflictsAdded.push(conflict); }
+  };
   for (const field of PARTNER_FIELDS) {
     const extracted = normalizeValue(field, values[field]);
     if (extracted === null) { changes.push({ field, action: "skipped-null" }); continue; }
@@ -265,39 +353,63 @@ export function reconcile(application, binding, mappingOutput) {
     if (current.tombstone || current.source === "cleared") { changes.push({ field, action: "preserved-cleared" }); continue; }
     if (current.source === "manual" || current.source === "confirmed") {
       if (equalNormalized(field, current.value, extracted)) { changes.push({ field, action: "confirmed-equal" }); continue; }
-      const conflict = { runId, field, kind: `${current.source}-preserved`, partnerId, generation, documentId, slot };
-      if (!app.conflicts.some((c) => c.runId === runId && c.field === field)) { app.conflicts.push(conflict); conflictsAdded.push(conflict); }
+      addConflict(field, `${current.source}-preserved`);
       changes.push({ field, action: `preserved-${current.source}-conflict` });
       continue;
     }
-    if (current.source === "extracted" && current.revision > baseRevision) {
-      // Field moved since this run's base: stale run cannot overwrite newer extracted value.
-      const conflict = { runId, field, kind: "stale-base-revision", partnerId, generation, documentId, slot };
-      if (!app.conflicts.some((c) => c.runId === runId && c.field === field)) { app.conflicts.push(conflict); conflictsAdded.push(conflict); }
+    // Per-field snapshot: this field moved since the run started iff its
+    // own revision exceeds its own snapshot. A missing snapshot fails
+    // closed (conflict), never defaults to another field's revision.
+    const base = baseRevisions[field];
+    if (typeof base !== "number") {
+      addConflict(field, "missing-base-revision");
+      changes.push({ field, action: "preserved-missing-base-revision-conflict" });
+      continue;
+    }
+    if (current.source === "extracted" && current.revision > base) {
+      addConflict(field, "stale-base-revision");
       changes.push({ field, action: "preserved-newer-extracted-conflict" });
       continue;
     }
-    // empty or previously extracted at/below base revision: populate/refresh.
     partner.fields[field] = {
       value: extracted,
       source: "extracted",
       revision: current.revision + 1,
-      provenance: { documentId, runId, slot, mappingProfileId: CONFIG_IDS.mappingProfileId, mappingProfileVersion: PINNED.mappingProfileVersion },
+      provenance: { documentId, runId, slot, mappingProfileId: CONFIG_IDS.mappingProfileId, mappingProfileVersion: binding.mappingProfileVersion ?? PINNED.mappingProfileVersion },
       tombstone: false,
     };
     changes.push({ field, action: current.source === "empty" ? "populated" : "refreshed-extracted" });
   }
-  if (typeof sequence === "number") partner.lastAppliedSequence = Math.max(partner.lastAppliedSequence ?? 0, sequence);
+  partner.slotState[slot] = { generation, lastAppliedSequence: Math.max(slotState?.generation === generation ? slotState.lastAppliedSequence : 0, sequence) };
   app.appliedRuns.push(runId);
   return { application: app, outcome: "applied", changes, conflictsAdded };
 }
 
-/** Pure resume decision for a persisted intent + observed run status. */
-export function decideResume(state, status) {
+/**
+ * Pure resume decision for a persisted intent + observed run status.
+ * Outcome-unknown recovery is retention-aware: inside DocumentCore's 24h
+ * idempotency horizon the SAME key may replay; at/after expiry the record
+ * may be gone, so replay could create a duplicate — recovery must first
+ * look up/reconcile by externalRef (upload) or by the document's runs
+ * (start) and only adopt a uniquely identified existing resource. Never
+ * a blind resubmission, never a fresh key. `now` is injected for tests.
+ */
+export function decideResume(state, status, { now = Date.now() } = {}) {
   if (!state?.intent) return { action: "no-intent" };
   if (state.appliedMarker) return { action: "already-applied" };
-  if (!state.receipts?.documentId) return { action: "outcome-unknown-upload", note: "lookup by externalRef; never re-upload under a fresh key" };
-  if (!state.receipts?.runId) return { action: "outcome-unknown-start", note: "replay start with the same deterministic idempotency key; never a fresh key" };
+  const writtenAt = Date.parse(state.intent.writtenAt ?? "");
+  const ageMs = Number.isFinite(writtenAt) ? now - writtenAt : Number.POSITIVE_INFINITY;
+  const expired = ageMs >= IDEMPOTENCY_RETENTION_MS; // boundary: at expiry, treat as expired
+  if (!state.receipts?.documentId) {
+    return expired
+      ? { action: "outcome-unknown-upload-expired", note: "idempotency retention expired: lookup by externalRef and reconcile before any mutation; never re-upload blind" }
+      : { action: "outcome-unknown-upload", note: "lookup by externalRef; never re-upload under a fresh key" };
+  }
+  if (!state.receipts?.runId) {
+    return expired
+      ? { action: "outcome-unknown-start-expired", note: "idempotency retention expired: lookup the document's runs and reconcile before any mutation; never replay blind" }
+      : { action: "outcome-unknown-start", note: "replay start with the same deterministic idempotency key; never a fresh key" };
+  }
   switch (status) {
     case "uploaded": case "waiting": case "queued": case "processing": case "mapping": return { action: "poll" };
     case "partial": return { action: "stop-partial", note: "partial result surfaced for human review; never auto-applied" };
@@ -309,8 +421,54 @@ export function decideResume(state, status) {
   }
 }
 
+/**
+ * ExternalRef recovery selection: exactly one live match may be adopted.
+ * Zero = not found (stop, manual reconciliation); more than one =
+ * ambiguous identity, fail closed. Deleted documents never match.
+ */
+export function selectExternalRefMatch(documents, externalRef) {
+  const matches = (documents ?? []).filter((doc) =>
+    doc?.externalRef?.type === externalRef?.type
+    && doc?.externalRef?.id === externalRef?.id
+    && !doc?.deletedAt);
+  if (matches.length === 0) return { outcome: "not-found", matches };
+  if (matches.length > 1) return { outcome: "ambiguous", matches };
+  return { outcome: "unique", document: matches[0], matches };
+}
+
+/**
+ * Worker-completion binding (P1-3): the claimed task must belong to the
+ * persisted POC document+run, in the ACTUAL authenticated organization
+ * (server-stamped on the claim under the worker credential, cross-checked
+ * against the org-admin workspace identity and the org persisted in the
+ * write-ahead intent). Any org/document/run/task/type mismatch fails
+ * closed. A->B->A context switches are caught by document+run identity,
+ * not by org alone.
+ */
+export function verifyClaimBinding(state, claim, { authenticatedOrgId } = {}) {
+  const errors = [];
+  const intent = state?.intent; const receipts = state?.receipts ?? {};
+  if (!intent) errors.push("no persisted intent");
+  if (!receipts.documentId || !receipts.runId) errors.push("persisted receipts missing documentId/runId");
+  if (!authenticatedOrgId) errors.push("authenticated organization unknown");
+  if (intent && !intent.orgId) errors.push("persisted intent has no orgId (pre-binding state; refusing)");
+  if (claim?.stageType !== "information-identification") errors.push(`stageType ${claim?.stageType} is not information-identification`);
+  if (!claim?.taskId || claim.taskId !== claim?.packet?.taskId) errors.push("taskId missing or packet taskId mismatch");
+  const orgs = { claim: claim?.orgId, packet: claim?.packet?.orgId, authenticated: authenticatedOrgId, intent: intent?.orgId };
+  if (new Set(Object.values(orgs)).size !== 1 || !orgs.claim) {
+    errors.push(`organization mismatch (claim=${orgs.claim} packet=${orgs.packet} authenticated=${orgs.authenticated} intent=${orgs.intent})`);
+  }
+  if (claim?.pipelineRunId !== receipts.runId || claim?.packet?.pipelineRunId !== receipts.runId) {
+    errors.push("pipelineRunId does not match persisted runId");
+  }
+  if (claim?.packet?.document?.id !== receipts.documentId) errors.push("packet document does not match persisted documentId");
+  const expectedType = intent?.pinned?.documentTypeId ?? PINNED.documentTypeId;
+  if (claim?.packet?.document?.type !== expectedType) errors.push(`packet document type ${claim?.packet?.document?.type} !== ${expectedType}`);
+  return { valid: errors.length === 0, errors };
+}
+
 /** Namespaced Phase 0 config definitions (provisional LLP partner model). */
-export function configDefinitions() {
+export function configDefinitions(configVersion = 1) {
   const field = (sourcePath, targetPath, extra = {}) => ({
     type: sourcePath === "dateOfBirth" ? "date" : "string",
     sources: [{ documentTypeId: "pan", fieldPath: sourcePath }],
@@ -344,7 +502,7 @@ export function configDefinitions() {
         extraction: { strategy: "ai", fallback: { action: "manual-review" } },
         mapping: { strategy: "deterministic" },
         mappingProfileId: CONFIG_IDS.mappingProfileId,
-        mappingProfileVersion: PINNED.mappingProfileVersion,
+        mappingProfileVersion: configVersion,
       }],
       fallbackPolicy: { action: "manual-review" },
       aiProhibited: false,
@@ -406,4 +564,26 @@ export function boundedInt(value, { fallback, min, max, name }) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) throw new Error(`${name} must be a finite number, got ${value}`);
   return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+/**
+ * Hash of the org workspace excluding this POC's own config register
+ * entries: bootstrapping phase0 config legitimately changes the register,
+ * while any other workspace change (org defaults, other config) must
+ * still trip the preflight. Use-case bindings are hashed separately.
+ */
+export function workspaceHashExcludingPhase0(workspace) {
+  if (!workspace) return null;
+  const clone = structuredClone(workspace);
+  // defaultPipeline is synthesized per read with fresh timestamps.
+  if (clone.defaultPipeline) { delete clone.defaultPipeline.createdAt; delete clone.defaultPipeline.updatedAt; }
+  for (const [kind, items] of Object.entries(clone.resources ?? {})) {
+    if (!Array.isArray(items)) continue;
+    clone.resources[kind] = items
+      .filter((item) => !String(item?.id ?? "").startsWith("axemytax-phase0-"))
+      .map((item) => Array.isArray(item?.referencedBy)
+        ? { ...item, referencedBy: item.referencedBy.filter((ref) => !String(ref?.id ?? ref ?? "").startsWith("axemytax-phase0-")) }
+        : item);
+  }
+  return contentHash(clone);
 }

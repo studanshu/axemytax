@@ -7,7 +7,7 @@
 // Duplicate delivery of the same runId must then be a no-op.
 const field = (value, source, revision, extra = {}) => ({ value, source, revision, provenance: null, tombstone: false, ...extra });
 
-export function sampleApplication(seed = "phase0-001") {
+export function sampleApplication(seed = "phase0-001", generation = 1) {
   return {
     applicationId: `axemytax-phase0-app-${seed}`,
     status: "draft",
@@ -15,9 +15,9 @@ export function sampleApplication(seed = "phase0-001") {
     conflicts: [],
     partners: [{
       partnerId: `axemytax-phase0-partner-${seed}`,
-      generation: 1,
+      generation,
       removed: false,
-      lastAppliedSequence: 0,
+      slotState: {},
       fields: {
         panNumber: field(null, "empty", 0),
         name: field("Synthetic Partner (typed by hand)", "manual", 3),

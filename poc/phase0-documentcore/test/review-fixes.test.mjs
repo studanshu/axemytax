@@ -15,7 +15,8 @@ import { sampleApplication } from "../lib/fixture.mjs";
 const output = { partner: { panNumber: "AAAPZ1234C", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", baseRevision: 5, sequence: 1, ...extra,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  baseRevisions: { panNumber: 5, name: 5, fatherName: 5, dateOfBirth: 5 }, ...extra,
 });
 
 // P1-1: lock steal + unconditional release
@@ -67,7 +68,7 @@ test("P1-3 env guard: only allowlisted staging + SDK 0.18.0 passes; override exp
 test("P1-4 baseRevision: stale run cannot overwrite newer extracted value (rev99, base0)", () => {
   const app = sampleApplication();
   app.partners[0].fields.panNumber = { value: "AAAPZ9999C", source: "extracted", revision: 99, provenance: null, tombstone: false };
-  const result = reconcile(app, binding(app, { baseRevision: 0 }), output);
+  const result = reconcile(app, binding(app, { baseRevisions: { panNumber: 0, name: 5, fatherName: 5, dateOfBirth: 5 } }), output);
   assert.equal(result.application.partners[0].fields.panNumber.value, "AAAPZ9999C");
   assert.ok(result.conflictsAdded.some((c) => c.kind === "stale-base-revision"));
 });
@@ -84,7 +85,7 @@ test("P1-4 run order: late older run fenced after newer run applied", () => {
 
 // P2: statuses, bounds, drift, validation, keys, dedupe, A->B->A, lock-leak static check
 test("P2 statuses: uploaded/waiting poll, partial stops explicitly", () => {
-  const started = { intent: {}, receipts: { documentId: "d", runId: "r" } };
+  const started = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d", runId: "r" } };
   assert.equal(decideResume(started, "uploaded").action, "poll");
   assert.equal(decideResume(started, "waiting").action, "poll");
   assert.equal(decideResume(started, "partial").action, "stop-partial");
@@ -116,7 +117,7 @@ test("P2 reconcile validation: malformed application/binding/output rejected; in
   assert.equal(result.application.partners[0].fields.panNumber.value, null); // object value never coerced/stored
 });
 test("P2 keys: unambiguous encoding, undefined/blank seed rejected", () => {
-  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", contentSha256: "abc" };
+  const base = { operation: "upload", seed: "s", applicationId: "a\nb", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc" };
   assert.notEqual(idempotencyKey(base), idempotencyKey({ ...base, applicationId: "a", partnerId: "b\np" }));
   assert.throws(() => idempotencyKey({ ...base, seed: undefined }), TypeError);
   assert.throws(() => idempotencyKey({ ...base, seed: "  " }), TypeError);
@@ -125,7 +126,7 @@ test("P2 conflict dedupe actually exercised: re-delivery after registry loss add
   const app = sampleApplication();
   const first = reconcile(app, binding(app), output);
   const registryLost = structuredClone(first.application);
-  registryLost.appliedRuns = []; registryLost.partners[0].lastAppliedSequence = 0;
+  registryLost.appliedRuns = []; registryLost.partners[0].slotState = {};
   const second = reconcile(registryLost, binding(app), output);
   assert.equal(second.conflictsAdded.length, 0);
   assert.equal(second.application.conflicts.length, first.application.conflicts.length);

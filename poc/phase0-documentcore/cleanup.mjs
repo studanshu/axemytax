@@ -4,11 +4,11 @@
 // (published versions are immutable and remain archived — never claim
 // deleted/cleaned up). Reports leftovers.
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, readJson } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, readJson, stateLockPath } from "./lib/core.mjs";
 import { clients, isNotFound, stateDir, stateFile } from "./lib/env.mjs";
 
-const lock = acquireLock(path.join(stateDir, "resume.lock"));
-if (!lock.acquired) { console.error("phase0: resume/cleanup lock held; exiting"); process.exit(4); }
+const lock = acquireLock(stateLockPath(stateDir));
+if (!lock.acquired) { console.error("phase0: common state lock held by another starter/resumer/cleanup; exiting"); process.exit(4); }
 process.on("exit", () => lock.release());
 const state = readJson(stateFile);
 const { config, consumer } = await clients();
@@ -16,6 +16,7 @@ const report = { at: new Date().toISOString(), document: null, config: [], lefto
 
 if (state?.receipts?.documentId) {
   try {
+    lock.assertOwned(); // fencing before external mutation
     const deleted = await consumer.documents.delete(state.receipts.documentId);
     report.document = { id: state.receipts.documentId, result: deleted, semantics: "soft-delete only" };
   } catch (error) {
@@ -23,14 +24,17 @@ if (state?.receipts?.documentId) {
     report.leftovers.push(`document ${state.receipts.documentId} may remain`);
   }
 }
-// Archive policy before the mapping profile it references.
+// Archive policy before the mapping profile it references, at the
+// version the persisted intent pinned (v1 first run, v2 rerun, ...).
+const configVersion = state?.intent?.pinned?.processingPolicyVersion ?? 1;
 for (const [kind, id] of [["processingPolicies", CONFIG_IDS.processingPolicyId], ["mappingProfiles", CONFIG_IDS.mappingProfileId]]) {
   try {
-    const archived = await config[kind].archive(id, 1);
-    report.config.push({ id, version: 1, status: archived.status, semantics: "archived; published version immutable and remains archived" });
+    lock.assertOwned();
+    const archived = await config[kind].archive(id, configVersion);
+    report.config.push({ id, version: configVersion, status: archived.status, semantics: "archived; published version immutable and remains archived" });
   } catch (error) {
-    if (isNotFound(error)) report.config.push({ id, version: 1, status: "not-found" });
-    else { report.config.push({ id, version: 1, error: error.message }); report.leftovers.push(`config ${id}@1 may remain published`); }
+    if (isNotFound(error)) report.config.push({ id, version: configVersion, status: "not-found" });
+    else { report.config.push({ id, version: configVersion, error: error.message }); report.leftovers.push(`config ${id}@${configVersion} may remain published`); }
   }
 }
 report.leftovers.push("published config versions remain archived (immutable), document soft-deleted only, run/extraction/mapping records remain per DocumentCore retention");

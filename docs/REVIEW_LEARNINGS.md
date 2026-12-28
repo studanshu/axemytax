@@ -123,3 +123,46 @@ one would be fabrication.
   prove compatibility or fix the peer range upstream.
 - **Regression test:** none yet — belongs to the document-core
   broaden-peers PR CI leg (React 18/MUI 5).
+
+### 2026-12-28 — External review: split locks, key identity, worker isolation, slot fencing (Phase 0, PR #7)
+- **Finding:** (1) Starter used `run.lock`, resumer/cleanup `resume.lock`
+  on the same state — starter+resumer and starter+cleanup could mutate
+  concurrently; stale takeover was rm+mkdir (two contenders could both
+  proceed / one crashed on EEXIST). (2) Idempotency keys omitted
+  generation+sequence (A gen1 → B gen2 → A gen3 same content collided)
+  and outcome-unknown start replay ignored the 24h retention expiry.
+  (3) Worker completion validated evidence but not that the claimed task
+  belonged to the persisted document/run/org in the shared staging org.
+  (4) Reconciliation never checked applicationId, fenced ordering at
+  partner level (PAN+Aadhaar out of order would quarantine one), and the
+  starter computed scalar `baseRevision` as max of field revisions.
+  P2s: silent polling exhaustion (exit 0), externalRef first-match
+  adoption, empty-normalized/format-invalid evidence, no conflict
+  retrieval contract.
+- **Category:** concurrency | idempotency | authorization/tenancy |
+  atomicity/crash | contract | negative testing
+- **Root cause:** mechanisms fixed instance-by-instance in the first
+  review round without re-deriving the invariants from the second
+  writer / crash point / retry / identity-switch interleavings; identity
+  (logical operation, slot, org/document/run) was present in bindings
+  but not bound into keys, fences, or completion checks.
+- **Pattern audit:** every mutating script moved to the one common
+  `state.lock` with assertOwned before each external mutation (bootstrap
+  and completion included, beyond the three named scripts); every
+  idempotency-key call site carries generation+sequence; every
+  outcome-unknown branch is retention-aware; externalRef identity
+  includes generation+sequence and adoption requires a unique live
+  match; authenticated org is read back from the server in `clients()`
+  for all scripts, not only completion.
+- **Prevention:** invariants updated (common fenced lock, logical-
+  operation key identity + retention-aware recovery, slot fencing +
+  per-field snapshots, worker binding, explicit polling exhaustion);
+  architecture §6/§7/§7.2 rewritten to the same contract.
+- **Regression test:** `poc/phase0-documentcore/test/external-review-fixes.test.mjs`
+  (unit interleavings + script-level concurrency/crash: starter vs
+  resumer/cleanup exit 4, 8-way stale takeover exactly one winner,
+  kill -9 after upload/start commit with exactly-once effects, expired
+  multi-match fail-closed with zero mutations, expired-start unique-run
+  adoption, polling exhaustion exit 9, wrong-org/unrelated worker claim
+  never reaching poll). Fail-before confirmed for key collision on the
+  previous head's core (A gen1 == A gen3 key); new code differs.

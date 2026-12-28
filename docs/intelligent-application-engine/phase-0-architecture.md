@@ -3,10 +3,18 @@
 Status: Phase 0 (architecture + durable staging POC). Nothing here is
 merged, deployed, or provisioned beyond the namespaced POC config
 described in §10, which was archived after the run. First use case: LLP
-incorporation. The LLP field model is **provisional** — the H Bahety & Co.
-checklist attachment was not in the workspace, so partner/document/field
-shapes below are placeholders to be replaced by the checklist, not
-requirements.
+incorporation. The LLP model in §7.1 is taken from the checklist-derived
+specification the user pasted into the AxeMyTax chat (2026-12-27, §10/§18
+of that spec, itself derived from the H Bahety & Co. checklist). The
+checklist PDF itself was **not found** despite searching: `~/workspace/
+user/files` (the CamScanner PDF is a Mahabir invoice), all workspace PDFs
+(maxdepth 5), full-workspace grep for "H Bahety|LLP incorporation
+checklist" (only conversation/memory/doc mentions), memory search, the
+AxeMyTax chat's turns/attachments, and `agent.context_text_segments` via
+muse.db. Until the PDF is re-attached, §7.1 is authoritative-by-spec but
+**provisional against the original document** — fee figures in particular
+are never reproduced here (the spec carries none; the schedule needs CA
+approval before any customer-facing estimate).
 
 Wording cautions that apply throughout: config cleanup is **archived,
 not deleted** (published versions are immutable and remain archived);
@@ -48,12 +56,19 @@ targets for the backend (UNVERIFIED until built and probed):
 1. Authorization centralized server-side, per request; cross-application
    access behaves as not-found.
 2. Write-ahead intent before every external mutation; deterministic
-   idempotency keys; outcome-unknown resolved by lookup, never a fresh
-   key; backend dedupe beyond DocumentCore's 24h idempotency TTL.
+   idempotency keys bound to logical-operation identity (generation +
+   run sequence); outcome-unknown resolved by same-key replay inside
+   DocumentCore's 24h idempotency retention and by lookup/reconcile
+   after it — never blind resubmission, never a fresh key. One fenced
+   lock/lease per state aggregate; ownership validated before every
+   external mutation.
 3. Manual/confirmed/cleared field values are never overwritten by
    extraction; null never clears; duplicate results are no-ops.
-4. Partner generation fencing (including A→B→A); removed-partner and
-   post-submission results quarantine, never apply.
+4. Partner generation fencing (including A→B→A) and per-document-slot
+   generation+sequence fencing (PAN and Aadhaar for one partner may
+   complete out of order; same-slot stale results quarantine);
+   removed-partner and post-submission results quarantine, never apply.
+   Reconciliation checks applicationId and per-field revision snapshots.
 5. Exact config versions pinned per run; published config immutable;
    completed results never overwritten.
 6. Every scan/poll/queue is bounded; Retry-After and backoff honored;
@@ -213,24 +228,37 @@ mapping via `axemytax-phase0-pan-to-partner@1`.
 Protocol per document slot (POC-proven shape, Firestore in production):
 
 1. **Write-ahead intent** in one transaction: binding
-   `(applicationId, partnerId, slot, generation, baseRevision)`,
-   content hash, pinned config versions, deterministic idempotency keys,
-   opaque `externalRef`. No network before this commits.
+   `(applicationId, partnerId, slot, generation, sequence,
+   baseRevisions-per-field)`, authenticated org, content hash, pinned
+   config versions, deterministic idempotency keys, opaque `externalRef`
+   (identity includes generation+sequence). No network before this
+   commits. All mutations of one application/job aggregate run under one
+   fenced lock/lease — starter, resumer, cleanup and worker completion
+   share it; ownership is validated before each external mutation, and
+   stale-lease takeover is atomic (exactly one contender wins).
 2. **Deterministic keys**: `hash(logical operation + application +
-   partner + slot + content hash + pinned versions)`, namespaced per
-   operation (upload ≠ start). Same logical work → same key → server
-   replay; different work → different key.
+   partner + slot + generation + sequence + content hash + pinned
+   versions)`, namespaced per operation (upload ≠ start). Same logical
+   work (retry) → same key → server replay; intentional new processing
+   (new sequence, or partner replaced at a new generation — A(gen1) →
+   B(gen2) → A(gen3) with identical content) → different key.
 3. **Upload** with the upload key + `externalRef`; persist documentId
    receipt. Crash before receipt → outcome-unknown: look up by
-   `externalRef`, never re-upload under a fresh key; not found → stop
+   `externalRef` and adopt only a **unique** live match (multi-match
+   fails closed); never re-upload under a fresh key; not found → stop
    for manual reconciliation.
 4. **Start** `fullProcessing` with declared type, explicit mapping
    profile + version + policy pin, start key, never implicit `force`.
-   Crash before runId receipt → replay start with the **same** key;
-   detect new-vs-deduped runId from the replayed acceptance.
+   Crash before runId receipt → inside the 24h retention horizon, replay
+   start with the **same** key and detect new-vs-deduped runId from the
+   replayed acceptance; at/after expiry the record may be gone, so first
+   look up the document's existing runs and adopt only a uniquely
+   identified run matching the persisted pins — never blind resubmission.
 5. **Poll** from Cloud Tasks (status only): bounded attempts, exponential
    backoff with jitter, `Retry-After` honored, per-job max duration →
-   escalate to a human-visible `needs-attention` state. A bounded sweep
+   escalate to a human-visible `needs-attention` state. Polling
+   exhaustion is an explicit non-success outcome (POC exit 9,
+   `polling-exhausted`), never a silent success. A bounded sweep
    re-enqueues jobs whose task was lost (query by status+nextAttemptAt,
    paginated, starvation-free ordering). **No webhooks** — polling keeps
    the trust boundary one-directional.
@@ -238,10 +266,17 @@ Protocol per document slot (POC-proven shape, Firestore in production):
    create-if-absent + reconciliation (§7) + conflict records + job
    completion. A job is never marked complete before its result is
    persisted.
-7. **TTL horizon**: DocumentCore idempotency records expire after 24h.
-   The backend's own job/applied-run records are the dedupe authority
-   beyond that horizon; a retry after 24h resolves by externalRef/run
-   lookup, still never by fresh key.
+7. **TTL horizon**: DocumentCore idempotency records expire after 24h
+   (boundary treated as expired). The backend's own job/applied-run
+   records are the dedupe authority beyond that horizon; a retry after
+   24h resolves by externalRef/run lookup and reconciliation before any
+   further mutation, still never by fresh key or blind replay.
+8. **Worker completion binding**: a claimed AI task is completed only
+   after verifying org (actual authenticated organization, server-stamped
+   on the claim and cross-checked against the persisted intent — never an
+   optional env var), document, run, task and stage type against the
+   persisted binding; any mismatch fails closed. In a shared org this is
+   what stops completing another application's task.
 
 Statuses handled explicitly: `uploaded`, `waiting`, `queued`,
 `processing`, `mapping` (poll, bounded, heartbeat-held lock, per-request
@@ -259,7 +294,7 @@ mappingProfileVersion` — never a raw PAN), and `tombstone` marks an
 explicit clear.
 
 Binding per result: `(applicationId, partnerId, slot, documentId, runId,
-generation, baseRevision, sequence)`. Rules (all POC-tested):
+generation, sequence, baseRevisions-per-field)`. Rules (all POC-tested):
 
 - Empty field → populated from extraction (`source: extracted`,
   revision + 1, provenance recorded).
@@ -276,19 +311,75 @@ generation, baseRevision, sequence)`. Rules (all POC-tested):
 - Normalization before comparison/storage: PAN uppercased, spaces/
   hyphens stripped; DOB to ISO (`DD/MM/YYYY` accepted); names trimmed,
   whitespace collapsed, compared case-insensitively.
-- Extracted-sourced fields may be refreshed only by a run whose
-  `baseRevision` is at or above the field's current revision; a stale
-  run (field revision > baseRevision) is preserved-against with a
-  `stale-base-revision` conflict, never an overwrite. Manual/confirmed/
-  cleared are never refreshed. Run-sequence fencing quarantines a late
-  older run after a newer one applied. Together with generation fencing,
-  the applied registry, and submission state, no stale result can move a
-  field backwards. (Enforced + regression-tested in the POC after the
-  PR #7 adversarial review; the first POC version recorded baseRevision
-  without enforcing it.)
+- `applicationId` in the binding must match the application, else the
+  result quarantines (`application-mismatch`) — a result can never land
+  on the wrong application.
+- Ordering fences are per document **slot**: each slot records its own
+  `(generation, lastAppliedSequence)`. PAN and Aadhaar for the same
+  partner completing out of order both apply; a stale generation or
+  sequence for the *same* slot quarantines. Partner-level ordering (the
+  first POC version) wrongly fenced independent documents.
+- Extracted-sourced fields may be refreshed only when the field's own
+  revision is at or below its own snapshot in `baseRevisions`; a field
+  that moved since the run started is preserved-against with a
+  `stale-base-revision` conflict, never an overwrite. A missing snapshot
+  fails closed. The scalar max-of-field-revisions `baseRevision` is
+  removed: a high revision on one field must not license overwriting a
+  different, moved field. Manual/confirmed/cleared are never refreshed.
+  Together with generation/slot fencing, the applied registry, and
+  submission state, no stale result can move a field backwards.
 - Invalid extracted shapes are unresolved, never stored: PAN must match
   the 5-letter/4-digit/1-letter shape after normalization, DOB must be a
   real calendar date, object/array values are rejected not coerced.
+
+### 7.1 LLP model (checklist-derived spec; PDF not located — see header)
+
+Business information: proposed full LLP name, main objects (manual entry
++ optional AI-assisted drafting; checklist requests at least three
+paragraphs), proposed capital contribution, registered office address in
+India. Dynamic partners (no hardcoded maximum; initial validation
+minimum two designated partners): legal name (first/middle/last),
+father's name, nationality, date/place of birth, gender, DIN, PAN,
+passport number, driving licence number, permanent address, present
+address or same-as-permanent, phone/mobile/email, occupation,
+educational qualification, years at present address, passport-size
+photograph, role (partner/designated partner), individual capital
+contribution, existing DSC availability. Capital: per-partner
+contribution records, allocated/remaining/percentage computed with
+deterministic decimal-safe arithmetic; percentages are not profit-sharing
+ratios. Documents (configuration, alternatives distinguished from
+mandatory): for resident individuals PAN, passport identity proof,
+Aadhaar, and recent utility bill or bank statement address proof;
+registered-office document set unspecified in the attachment — CA
+confirmation required. Existing completed checklists may be imported
+(repeated partner records presented for association, never auto-created
+from uncertain extraction). Fees: versioned business configuration only
+(name availability, incorporation, Form 3, stamp duty, DSC per
+individual, GST treatment; estimated government fees/stamp duty kept
+separate from fixed professional charges; schedule not verified current;
+CA approval before any customer-facing estimate; timeline is an
+estimate, never a guaranteed date). No fee figure is hardcoded in UI or
+in this document.
+
+### 7.2 Conflict retrieval and comparison contract
+
+Conflicts persist **ids and kinds only** (`runId, field, kind, partnerId,
+generation, slot, documentId`) — never raw identity values, so conflict
+records are safe to list, index and log. Retrieval for resolution is a
+backend operation, authorized and field-projected per role: it returns
+the conflict, the field's current value+source+revision, and the
+extracted candidate fetched at read time from DocumentCore's mapping
+result (`runId`/`mappingResultId`) — the candidate is compared
+server-side after normalization (equal-after-normalization auto-resolves
+as confirmation), is never written to logs/analytics, and is shown only
+to members authorized for that partner's identity fields. Resolution
+actions (`accept-extracted`, `keep-current`, `clear`) apply under
+compare-and-set on the field revision observed at retrieval; a revision
+that moved in between re-renders the comparison instead of applying
+blind. Audit entries record conflict id, action, actor and resulting
+revision — ids and outcomes only. DocumentCore remains the source of
+truth for the extracted candidate; the backend stores only the applied
+outcome and provenance ids.
 
 ## 8. Security and privacy
 
@@ -359,8 +450,38 @@ exact commands and crash-point table):
   DocumentCore retention. Worker queue empty; staging health v0.18.0.
 - Versions matched: SDK 0.18.0 (local dist), document-core commit
   `82d0754`, staging API 0.18.0.
-- Offline tests: 28/28 after adversarial-review fixes (13 original + 15 regression probes in `test/review-fixes.test.mjs`; the staging run above predates those fixes and was not re-run — fixes are offline-verified, staging config already archived),
-  no network/credentials.
+- Offline tests: 28/28 after the first adversarial-review fixes (13
+  original + 15 regression probes in `test/review-fixes.test.mjs`).
+
+### Rerun after external review fixes (2026-12-28, staging)
+
+The external review (architecture accepted, changes requested: split
+locks, key identity + 24h expiry, worker isolation, slot fencing, P2s)
+was fixed as classes and the POC re-run end-to-end on staging with fresh
+seed `phase0-002` and config **v2** (`axemytax-phase0-pan-to-partner@2`,
+`axemytax-phase0-processing@2`; v1 stays archived, never resurrected).
+First bootstrap attempt created+published v2 then tripped its own
+workspace preflight (the register legitimately changed, and
+`defaultPipeline` timestamps are synthesized per read); the preflight
+now excludes own-config entries and volatile timestamps, and the rerun
+reported already-published-identical, use-case count 0 unchanged.
+Document `doc_0031888c7e21409ea4db842132bbc435` (server reported
+upload deduplicated — same synthetic content as run 1), run
+`run_9a1d714813ad451aae2e17c97f4ecaef`, starter exited, resume →
+`awaiting-agent` (exit 3), task `task_965dd9ff8872242b7da35a0f444b3538`
+claimed and completed only after org/document/run binding + evidence
+validation (interactive agent as worker, authored from packet OCR),
+resume → `mapping` → `complete`, mapping
+`map_3dd9a04c0733084201ffac4aabdc924e` reconciled (populated /
+manual-preserved-conflict / confirmed-preserved-conflict /
+preserved-cleared; duplicate `duplicate`; slot state recorded), third
+resume already-applied. Cleanup: document soft-deleted, config v2
+archived, worker queue empty. SDK 0.18.0 = document-core `82d0754`.
+Offline tests after fixes: 51/51 POC (incl. script-level concurrency/
+crash against a fake SDK), 20/20 site node tests; `src/` untouched.
+Limits unchanged: declared type (classification skipped), deterministic
+mapping, synthetic text-layer PDF, interactive-agent worker, local state
+file (Firestore/browser-close unexercised), polling hook disabled.
 
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image
@@ -371,8 +492,10 @@ document or real client data.
 
 ## 11. Open decisions
 
-1. H Bahety & Co. LLP checklist (attachment missing) — field/document
-   model stays provisional until it lands.
+1. H Bahety & Co. LLP checklist PDF still not located (searched surfaces
+   listed in the header); §7.1 follows the checklist-derived spec the
+   user pasted 2026-12-27. Re-attach the PDF to verify §7.1 against the
+   original, especially fees.
 2. CA confirmations: registered-office document set, government/professional
    fees and payment flow, Aadhaar handling (collect or not, masking,
    retention).

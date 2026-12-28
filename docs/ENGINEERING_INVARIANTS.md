@@ -33,11 +33,15 @@ marked, until the backend repo exists and proves them.
   before any network call; receipts after each step. Enforced:
   `run-poc.mjs`, `lib/core.mjs:atomicWriteJson`. Verified: POC run
   2026-12-27 + `test/core.test.mjs` atomic-write/write-ahead tests.
-- Idempotency keys are deterministic and namespaced per operation
-  (hash of operation + fixture/application/partner/slot + content hash +
-  pinned versions); outcome-unknown never escapes under a fresh key.
-  Enforced: `lib/core.mjs:idempotencyKey/decideResume`. Verified: unit
-  tests + staging run (single document/run created).
+- Idempotency keys are deterministic, namespaced per operation, and bound
+  to logical-operation identity (generation + run sequence): retries
+  replay, intentional reprocessing differs, A(gen1)→B(gen2)→A(gen3) never
+  collides. Outcome-unknown recovery is retention-aware: same-key replay
+  inside the 24h horizon, externalRef/run lookup + reconcile at/after
+  expiry, never blind resubmission or a fresh key. Enforced:
+  `lib/core.mjs:idempotencyKey/decideResume/selectExternalRefMatch`,
+  `resume-poc.mjs`. Verified: boundary probes (injected clock) +
+  script-level crash tests (kill -9 after server commit) + staging rerun.
 - Config bootstrap is discover-first with content-hash comparison and
   fails closed on drift; org defaults and use-case bindings are never
   touched (hash-snapshotted before/after). Enforced:
@@ -62,13 +66,30 @@ marked, until the backend repo exists and proves them.
   staging org; explicit `PHASE0_ALLOW_NON_STAGING=1` override only.
   Enforced: `lib/env.mjs:clients` + `lib/core.mjs:assertStagingEnvironment`.
   Verified: P1-3 guard tests.
-- Lock ownership is token-checked with heartbeat; steal requires 30 min
-  silence (>> clamped 15-min resumer wall clock); an ex-holder's release
-  cannot remove the new owner's lock. Enforced: `lib/core.mjs:acquireLock`.
-  Verified: P1-1 regression sequence.
-- Reconciliation enforces baseRevision (stale run cannot overwrite a
-  newer extracted value) and run-sequence fencing (late older run
-  quarantined). Verified: P1-4 regression tests.
+- ONE common lock (`state.lock`) covers every mutation of the same POC
+  state (starter/resumer/cleanup/bootstrap/completion); ownership is
+  token-checked, heartbeat/release/assertOwned reject stale owners, and
+  assertOwned is validated BEFORE every external mutation. Stale
+  takeover (30 min silence) is an atomic rename: exactly one contender
+  wins. Enforced: `lib/core.mjs:acquireLock/stateLockPath` + all scripts.
+  Verified: script-level starter-vs-resumer/cleanup concurrency, 8-way
+  stale-takeover race, stale-owner probes.
+- Reconciliation checks applicationId, fences ordering per document slot
+  (generation+sequence; PAN+Aadhaar out of order both apply, same-slot
+  stale quarantines), and judges field freshness against per-field
+  baseRevisions snapshots (scalar max-of-revisions removed; missing
+  snapshot fails closed). Verified: P1-4 class probes.
+- Worker completion is bound to the persisted document+run and the actual
+  authenticated organization (server-stamped claim org cross-checked
+  against workspace identity and persisted intent org); any
+  org/document/run/task/type mismatch fails closed before completion.
+  Enforced: `lib/core.mjs:verifyClaimBinding`, `complete-identification.mjs`,
+  `lib/env.mjs:clients` (authenticated org read-back). Verified: unit +
+  script-level wrong-org/unrelated-document probes (poll never invoked).
+- Polling exhaustion is an explicit non-success outcome (exit 9
+  `polling-exhausted`), never silent success. Evidence validation rejects
+  empty-normalized values and field-format-invalid values. Verified:
+  script-level exhaustion test + evidence probes.
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

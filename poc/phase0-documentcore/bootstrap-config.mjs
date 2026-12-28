@@ -4,12 +4,15 @@
 // defaults and no use-case bindings are read for writing or touched —
 // preflight snapshots their hashes before/after and aborts on any change.
 // Published versions are immutable: cleanup archives, never deletes.
-import { atomicWriteJson, configDefinitions, contentHash, readJson, sameConfigContent, CONFIG_IDS, PINNED } from "./lib/core.mjs";
-import { clients, isNotFound, stateDir } from "./lib/env.mjs";
+import { acquireLock, atomicWriteJson, configDefinitions, contentHash, pinnedFor, sameConfigContent, stateLockPath, workspaceHashExcludingPhase0 } from "./lib/core.mjs";
+import { clients, configVersion, isNotFound, stateDir } from "./lib/env.mjs";
 import path from "node:path";
 
-const { config, sdkVersion, baseUrl } = await clients();
-const definitions = configDefinitions();
+const lock = acquireLock(stateLockPath(stateDir));
+if (!lock.acquired) { console.error("phase0: common state lock held; exiting"); process.exit(4); }
+process.on("exit", () => lock.release());
+const { config, sdkVersion, baseUrl, authenticatedOrgId } = await clients();
+const definitions = configDefinitions(configVersion);
 
 async function snapshotUntouched() {
   const [useCases, workspace] = await Promise.all([
@@ -21,32 +24,34 @@ async function snapshotUntouched() {
   return {
     useCasesContentHash: contentHash(useCases),
     useCaseCount: useCases.length,
-    workspaceContentHash: workspace ? contentHash(workspace) : null,
+    workspaceContentHash: workspaceHashExcludingPhase0(workspace),
   };
 }
 
 async function ensure(kind, definition, validateKind) {
   const resource = config[kind];
   let existing = null;
-  try { existing = await resource.get(definition.id, 1); }
+  try { existing = await resource.get(definition.id, configVersion); }
   catch (error) { if (!isNotFound(error)) throw error; }
 
   if (existing) {
     if (!sameConfigContent(kind, definition, existing)) {
-      throw new Error(`drift: ${definition.id}@1 exists with different content (desired hash ${contentHash(definition).slice(0, 12)}). Refusing to overwrite; published versions are immutable.`);
+      throw new Error(`drift: ${definition.id}@${configVersion} exists with different content (desired hash ${contentHash(definition).slice(0, 12)}). Refusing to overwrite; published versions are immutable.`);
     }
-    if (existing.status === "published") return { id: definition.id, version: 1, status: "published", action: "already-published-identical" };
-    if (existing.status === "archived") throw new Error(`${definition.id}@1 is archived (previous POC cleanup). Refusing to resurrect; a fresh POC needs a new version/id decision, not a silent reuse.`);
+    if (existing.status === "published") return { id: definition.id, version: configVersion, status: "published", action: "already-published-identical" };
+    if (existing.status === "archived") throw new Error(`${definition.id}@${configVersion} is archived (previous POC cleanup). Refusing to resurrect; rerun with PHASE0_CONFIG_VERSION=${configVersion + 1}.`);
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition });
     if (!validation.valid) throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation.errors)}`);
+    lock.assertOwned();
     const created = await resource.create(definition);
-    if (created.version !== 1) throw new Error(`${definition.id}: create allocated version ${created.version}, not 1 — a later version exists without v1. Nothing published; resolve manually.`);
+    if (created.version !== configVersion) throw new Error(`${definition.id}: create allocated version ${created.version}, not ${configVersion}. Nothing published; resolve manually.`);
   }
-  const published = await resource.publish(definition.id, 1);
-  if (published.status !== "published") throw new Error(`${definition.id}@1 publish returned ${published.status}`);
-  return { id: definition.id, version: 1, status: "published", action: existing ? "published-identical-draft" : "created-and-published" };
+  lock.assertOwned();
+  const published = await resource.publish(definition.id, configVersion);
+  if (published.status !== "published") throw new Error(`${definition.id}@${configVersion} publish returned ${published.status}`);
+  return { id: definition.id, version: configVersion, status: "published", action: existing ? "published-identical-draft" : "created-and-published" };
 }
 
 const before = await snapshotUntouched();
@@ -62,7 +67,7 @@ const evidence = {
   at: new Date().toISOString(), baseUrl, sdkVersion,
   mappingProfile: { ...mapping, contentHash: contentHash(definitions.mappingProfile) },
   processingPolicy: { ...policy, contentHash: contentHash(definitions.processingPolicy) },
-  pinned: PINNED, untouched: { useCaseCount: before.useCaseCount, useCasesContentHash: before.useCasesContentHash },
+  pinned: pinnedFor(configVersion), orgId: authenticatedOrgId, untouched: { useCaseCount: before.useCaseCount, useCasesContentHash: before.useCasesContentHash },
   note: "No org defaults or use-case bindings created/modified. Published versions immutable; cleanup archives only.",
 };
 atomicWriteJson(path.join(stateDir, "bootstrap-evidence.json"), evidence);

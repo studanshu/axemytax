@@ -7,12 +7,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertStagingEnvironment } from "./core.mjs";
+import { assertStagingEnvironment, boundedInt } from "./core.mjs";
 
 export const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const stateDir = process.env.PHASE0_STATE_DIR ?? path.join(pocDir, ".local");
 export const stateFile = path.join(stateDir, "state.json");
 export const seed = process.env.PHASE0_FIXTURE_SEED ?? "phase0-001";
+// Logical-operation identity for a fresh starter run. Intentional new
+// processing = new sequence (and/or partner generation); a retry of the
+// same logical operation reuses the persisted intent, never new values.
+export const configVersion = boundedInt(process.env.PHASE0_CONFIG_VERSION, { fallback: 1, min: 1, max: 99, name: "PHASE0_CONFIG_VERSION" });
+export const generation = boundedInt(process.env.PHASE0_GENERATION, { fallback: 1, min: 1, max: 9999, name: "PHASE0_GENERATION" });
+export const sequence = boundedInt(process.env.PHASE0_SEQUENCE, { fallback: 1, min: 1, max: 9999, name: "PHASE0_SEQUENCE" });
 
 function credentials() {
   const fromEnv = {
@@ -51,14 +57,23 @@ export async function loadSdk() {
 export async function clients() {
   const { sdk, sdkPath, sdkVersion } = await loadSdk();
   const creds = credentials();
-  // Fail closed on environment confusion before constructing mutating clients.
-  assertStagingEnvironment({
-    baseUrl: creds.baseUrl, sdkVersion, orgId: creds.orgId,
-    override: process.env.PHASE0_ALLOW_NON_STAGING === "1",
-  });
+  const override = process.env.PHASE0_ALLOW_NON_STAGING === "1";
+  // Fail closed on environment confusion before any mutation: base URL +
+  // SDK version first, then the ACTUAL authenticated organization read
+  // back from the server under the org-admin credential (never the
+  // optionally-supplied env/credentials-file orgId, which is only a
+  // cross-check when present).
+  assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, override });
   const config = new sdk.ConfigurationClient({ baseUrl: creds.baseUrl, credential: sdk.orgAdminApiKey(creds.orgAdminApiKey) });
   const consumer = new sdk.ConsumerClient({ baseUrl: creds.baseUrl, credential: sdk.consumerApiKey(creds.consumerApiKey) });
-  return { sdk, sdkPath, sdkVersion, baseUrl: creds.baseUrl, orgId: creds.orgId, config, consumer };
+  const workspace = await config.workspace();
+  const authenticatedOrgId = workspace?.organizationId;
+  if (!authenticatedOrgId) throw new Error("environment guard: authenticated organization could not be read from workspace; failing closed");
+  assertStagingEnvironment({ baseUrl: creds.baseUrl, sdkVersion, orgId: authenticatedOrgId, override });
+  if (creds.orgId && creds.orgId !== authenticatedOrgId && !override) {
+    throw new Error(`environment guard: configured org ${creds.orgId} != authenticated org ${authenticatedOrgId}; failing closed`);
+  }
+  return { sdk, sdkPath, sdkVersion, baseUrl: creds.baseUrl, orgId: authenticatedOrgId, authenticatedOrgId, config, consumer };
 }
 
 export const isNotFound = (error) => error?.status === 404 || error?.statusCode === 404 || error?.code === "not_found" || error?.code === "tenant_mismatch";

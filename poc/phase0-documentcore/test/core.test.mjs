@@ -13,7 +13,8 @@ import { sampleApplication } from "../lib/fixture.mjs";
 const output = { partner: { panNumber: "aaapz1234c", name: "SYNTHETIC TEST PARTNER", fatherName: "SYNTHETIC FATHER", dateOfBirth: "01/01/1990" } };
 const binding = (app, extra = {}) => ({
   applicationId: app.applicationId, partnerId: app.partners[0].partnerId, slot: "partner-pan",
-  generation: 1, documentId: "doc-1", runId: "run-1", baseRevision: 5, sequence: 1, ...extra,
+  generation: 1, documentId: "doc-1", runId: "run-1", sequence: 1,
+  baseRevisions: { panNumber: 5, name: 5, fatherName: 5, dateOfBirth: 5 }, ...extra,
 });
 
 test("reconcile: empty populated, manual+confirmed preserved with conflicts, cleared not restored", () => {
@@ -81,7 +82,7 @@ test("normalization: PAN case/spacing, DOB formats, name whitespace", () => {
 });
 
 test("idempotency keys: deterministic, namespaced, bound to content", () => {
-  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", contentSha256: "abc" };
+  const base = { seed: "s", applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1, contentSha256: "abc" };
   assert.equal(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "start", ...base }));
   assert.notEqual(idempotencyKey({ operation: "upload", ...base }), idempotencyKey({ operation: "upload", ...base, contentSha256: "xyz" }));
@@ -111,13 +112,13 @@ test("concurrent resumer lock fails closed; stale lock steals once", () => {
 });
 
 test("crash-point resume decisions: outcome-unknown never fresh key", () => {
-  const intent = { intent: { seed: "s" }, receipts: {} };
+  const intent = { intent: { seed: "s", writtenAt: new Date().toISOString() }, receipts: {} };
   assert.equal(decideResume(intent, null).action, "outcome-unknown-upload");
   assert.match(decideResume(intent, null).note, /never re-upload under a fresh key/);
-  const uploaded = { intent: {}, receipts: { documentId: "d" } };
+  const uploaded = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d" } };
   assert.equal(decideResume(uploaded, null).action, "outcome-unknown-start");
   assert.match(decideResume(uploaded, null).note, /same deterministic/);
-  const started = { intent: {}, receipts: { documentId: "d", runId: "r" } };
+  const started = { intent: { writtenAt: new Date().toISOString() }, receipts: { documentId: "d", runId: "r" } };
   assert.equal(decideResume(started, "awaiting-agent").action, "manual-poll");
   assert.equal(decideResume(started, "awaiting-manual-review").action, "stop-manual-review");
   assert.equal(decideResume(started, "complete").action, "fetch-result-reconcile");

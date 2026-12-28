@@ -55,6 +55,11 @@ cd ~/workspace/axemytax/poc/phase0-documentcore
 export DOCUMENT_CORE_CREDENTIALS_FILE=$HOME/workspace/document-core-agent/credentials.json
 # optional: export DOCUMENT_CORE_SDK_PATH=$HOME/workspace/document-core/packages/sdk/dist/index.js
 # optional fresh fixture namespace after a cleaned-up run: export PHASE0_FIXTURE_SEED=phase0-002
+# after cleanup archived config v1, a rerun publishes v2 (never resurrects v1):
+# export PHASE0_CONFIG_VERSION=2
+# intentional new processing of the same slot: PHASE0_SEQUENCE=2 (new logical
+# operation); partner replacement: PHASE0_GENERATION=2. Retries reuse the
+# persisted intent — never bump these to escape an outcome-unknown.
 
 node --test test/*.test.mjs   # offline, no credentials needed
 node bootstrap-config.mjs     # discover-first, hash-compare, fail on drift
@@ -74,8 +79,8 @@ node ~/workspace/document-core-agent/poll.mjs status
 # {fencingToken, inputFingerprint, contractVersion:"1", model:"<model used>",
 #  output:{contractVersion:"1", fields:{<path>:[{rawValue, confidence,
 #    evidence:{page:null, quote:"<exact OCR line>"}}]}}}
-node complete-identification.mjs --validate-only  # required fields + value-quote binding + specificity
-node complete-identification.mjs                  # validates again, then completes via poll.mjs; refuses on invalid evidence
+node complete-identification.mjs --validate-only  # org/document/run binding + evidence validation
+node complete-identification.mjs                  # re-verifies binding + evidence, then completes via poll.mjs; refuses on any mismatch
 node resume-poc.mjs           # poll -> fetch result -> reconcile -> applied-marker
 node cleanup.mjs              # soft-delete document, archive config, report leftovers
 ```
@@ -86,29 +91,42 @@ Nothing in `.local/` is ever committed.
 
 Environment guard: every mutating script fails closed unless the base URL
 is the allowlisted staging URL, the SDK version is exactly 0.18.0, and the
-org id (when known) is `document-core-agent-staging`. A deliberate
-non-staging run requires `PHASE0_ALLOW_NON_STAGING=1` — reviewed, never
-routine.
+**actual authenticated organization** (read back from the server under the
+org-admin credential, cross-checked against any configured org id) is
+`document-core-agent-staging`. A deliberate non-staging run requires
+`PHASE0_ALLOW_NON_STAGING=1` — reviewed, never routine.
+
+Locking: starter, resumer, cleanup, bootstrap and completion all take the
+ONE common `state.lock`; ownership is token-checked and asserted before
+every external mutation. Stale takeover (30 min heartbeat silence) is an
+atomic rename — exactly one contender wins; a stale owner's
+heartbeat/release/assert are rejected. A crashed holder therefore blocks
+resume until the silence horizon; that is the protocol, not a leak.
 
 ## Crash points and resume behavior
 
 | Crash point | Persisted before crash | Resume behavior |
 |---|---|---|
 | Before intent write | nothing | Re-run `run-poc.mjs`; no network happened yet |
-| After intent, before/during upload | intent + deterministic keys | Outcome-unknown upload: lookup by `externalRef`; never re-upload under a fresh key; not found → stop for manual reconciliation |
+| After intent, before/during upload | intent + deterministic keys | Outcome-unknown upload: lookup by `externalRef` (identity includes generation+sequence), adopt only a unique live match, multi-match fails closed; never re-upload; not found → stop for manual reconciliation |
 | After upload, before documentId receipt | intent (+ maybe no receipt) | Same externalRef lookup recovers the documentId |
-| After documentId receipt, before/during start | intent + documentId | Replay `fullProcessing.start` with the **same** deterministic idempotency key; server replays stored acceptance or starts once |
-| After start, before runId receipt | intent + documentId | Same-key replay returns the same runId (deduped, detected — never implicit `force`) |
+| After documentId receipt, before/during start | intent + documentId | Inside 24h retention: replay `fullProcessing.start` with the **same** key. At/after expiry: look up the document's runs, adopt only a uniquely identified run matching the pins; never blind resubmission |
+| After start, before runId receipt | intent + documentId | Same-key replay (inside retention) returns the same runId (deduped, detected — never implicit `force`); expired → run lookup as above |
 | After runId receipt (normal exit) | intent + documentId + runId | `resume-poc.mjs` polls status (bounded iterations + wall clock, Retry-After honored) |
 | While awaiting-agent | runId | Resume exits 3 with the manual-poll instructions; identification completed out-of-band, then resume again |
 | While awaiting-manual-review | runId | Resume stops and surfaces (exit 6); never polls through a human decision |
 | After result fetched, before applied-marker | runId | Re-fetch + reconcile; applied-run registry makes re-delivery a no-op |
 | After applied-marker | marker + reconciled application | Resume reports already-applied; duplicate delivery is a no-op |
-| Concurrent resumers | lock dir + owner token | Second resumer fails closed (exit 4); holder heartbeats each poll; steal only after 30 min silence (>> clamped 15-min max wall clock); ex-holder release cannot remove the new owner's lock (token-checked) |
+| Concurrent starter/resumer/cleanup | one common `state.lock` + owner token | Second writer fails closed (exit 4); holder heartbeats each poll; steal only after 30 min silence via atomic rename (exactly one contender wins); ex-holder heartbeat/release/assert rejected |
+| Polling bound exhausted | runId + last status | Explicit non-success: exit 9 `polling-exhausted`; state persisted, later resume continues |
 
 Idempotency keys are deterministic:
-`hash(logical operation + fixture seed + application/partner/slot + content
-hash + pinned config versions)`, namespaced per operation (upload ≠ start).
-DocumentCore idempotency records have a 24h TTL horizon; the production
-backend must dedupe beyond it with its own applied-run registry and
-externalRef lookup — a fresh key is never the recovery path.
+`hash(logical operation + fixture seed + application/partner/slot +
+generation + sequence + content hash + pinned config versions)`,
+namespaced per operation (upload ≠ start). A retry reuses the key;
+intentional new processing (new sequence/generation, including
+A(gen1)→B(gen2)→A(gen3) with identical content) gets a different key.
+DocumentCore idempotency records have a 24h retention horizon: inside it
+the same key replays; at/after expiry recovery reconciles by
+externalRef/run lookup before any mutation — blind resubmission and
+fresh keys are never the recovery path.
