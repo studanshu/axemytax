@@ -857,6 +857,21 @@ judges, `AggregateError.prototype` pollution fails closed with
 remaining exotic-prototype and bounds-enumeration scope disclosed
 (`test/review-round13.test.mjs`, 6 tests, 0/6 on `1ce39d5`; full
 POC 210/210, site 20/20, build green).
+Round 14 addressed the re-review of `a145a10` offline/fake only
+(no DocumentCore/staging contact after the 429 hard stop, staging
+seed `phase0-007` completion still unverified, gate item 10
+partial): structured prose polarity (not/no governing
+missing/absent vetoes message/detail/stack), allowlisted-key
+value judging (id/url synonym segment scan, exact media
+allowlist with unprobed media types failing closed disclosed),
+zero-Proxy-trap judging (descriptor-only Proxy scan of every
+guarded judge's graph before any field read, identity/symbol
+judges early-return), scalar status carriers, and judged
+prototype-chain constructors (`TenantMismatchError`/
+`ForbiddenError` veto beside a 404, `NotFoundError` pinned
+legit, renamed-constructor residual disclosed)
+(`test/review-round14.test.mjs`, 5 tests, 0/5 on `a145a10`; full
+POC 215/215, site 20/20, build green).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

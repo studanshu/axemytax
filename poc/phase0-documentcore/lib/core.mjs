@@ -215,15 +215,85 @@ export function prototypePollutionErrors(label) {
   }
   return errors;
 }
+/** Proxy carriers are unjudgeable AND must never be read (round 14
+ * P2-3): carrierKeyErrors/deepCarrierErrors recorded the Proxy error
+ * in round 13, but identityContextErrors then kept judging every
+ * field through the traps (~60 calls, mutation side effects from
+ * judging), and sibling judges did the same. Judging must not invoke
+ * judged code. This scan finds a Proxy anywhere in a judged graph —
+ * nested carrier, Map/Set entry, symbol-keyed value, accessor
+ * function, or prototype — by descriptor only: types.isProxy is
+ * checked before any enumeration of that node, accessors are never
+ * invoked, and Map/Set entries are read through the intrinsics.
+ * Bounded: a graph beyond the entry bound is unjudgeable, never
+ * partially scanned into agreement. Returns "proxy", "bound", or
+ * null. */
+const PROXY_SCAN_MAX_ENTRIES = 100_000;
+function proxyCarrierFound(values) {
+  const visited = new Set();
+  const stack = [...values];
+  let entries = 0;
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || (typeof node !== "object"
+        && typeof node !== "function")) continue;
+    if (types.isProxy(node)) return "proxy";
+    if (typeof node === "function" || visited.has(node)) continue;
+    visited.add(node);
+    entries += 1;
+    if (entries > PROXY_SCAN_MAX_ENTRIES) return "bound";
+    let proto = Object.getPrototypeOf(node);
+    while (proto) {
+      if (types.isProxy(proto)) return "proxy";
+      if (!visited.has(proto)) stack.push(proto);
+      proto = Object.getPrototypeOf(proto);
+    }
+    for (const key of [...Object.getOwnPropertyNames(node),
+                       ...Object.getOwnPropertySymbols(node)]) {
+      entries += 1;
+      if (entries > PROXY_SCAN_MAX_ENTRIES) return "bound";
+      const descriptor = Object.getOwnPropertyDescriptor(node, key);
+      if (!descriptor) continue;
+      if (descriptor.get || descriptor.set) {
+        if ((descriptor.get && types.isProxy(descriptor.get))
+            || (descriptor.set && types.isProxy(descriptor.set))) {
+          return "proxy";
+        }
+        continue; // accessors are judged, never invoked
+      }
+      stack.push(descriptor.value);
+    }
+    if (node instanceof Map) {
+      for (const [k, v] of Map.prototype.entries.call(node)) {
+        entries += 1;
+        if (entries > PROXY_SCAN_MAX_ENTRIES) return "bound";
+        stack.push(k, v);
+      }
+    } else if (node instanceof Set) {
+      for (const v of Set.prototype.values.call(node)) {
+        entries += 1;
+        if (entries > PROXY_SCAN_MAX_ENTRIES) return "bound";
+        stack.push(v);
+      }
+    }
+  }
+  return null;
+}
+const proxyScanError = (label, found) => (found === "bound"
+  ? `${label} judged graph exceeds the proxy-scan bound (unjudgeable identity)`
+  : `${label} carries a Proxy carrier (unjudgeable identity)`);
 export function carrierKeyErrors(record, label, allowed) {
   // A Proxy can hide carriers behind ownKeys/getPrototypeOf traps
   // (round 13 minor, same pattern as isNotFound): unjudgeable,
   // and its traps are never invoked by the enumeration below.
   // Checked before isPlainObject: Array.isArray on a revoked
-  // Proxy throws instead of judging.
-  if (record && typeof record === "object" && types.isProxy(record)) {
+  // Proxy throws instead of judging. The scan also catches a
+  // Proxy prototype (round 14 audit: Object.create(proxy) trapped
+  // through for..in enumeration).
+  const proxyFound = proxyCarrierFound([record, allowed]);
+  if (proxyFound) {
     return [...prototypePollutionErrors(label),
-      `${label} is a Proxy (unjudgeable identity)`];
+      proxyScanError(label, proxyFound)];
   }
   if (!isPlainObject(record)) return [`${label} must be an object`];
   const errors = [...prototypePollutionErrors(label)];
@@ -257,6 +327,11 @@ export function strictKeyErrors(record, allowed, label) {
  * Own symbols (enumerable or not) and inherited enumerable symbols. */
 export function symbolKeyErrors(record, label) {
   if (!record || typeof record !== "object") return [];
+  // Exported judge (round 14 P2-3): a Proxy here previously invoked
+  // ownKeys/getPrototypeOf traps and returned [] agreement; a Proxy
+  // prototype trapped the same way (audit).
+  const proxyFound = proxyCarrierFound([record]);
+  if (proxyFound) return [proxyScanError(label, proxyFound)];
   const errors = Object.getOwnPropertySymbols(record)
     .map(() => `${label} carries a symbol-keyed carrier (unjudgeable identity)`);
   let proto = Object.getPrototypeOf(record);
@@ -292,6 +367,12 @@ export function deepCarrierErrors(value, label, { flagUndefined = false } = {},
   if (!value || typeof value !== "object") return [];
   if (types.isProxy(value)) {
     return [`${label} is a Proxy (unjudgeable identity)`];
+  }
+  // Top-level scan (round 14 audit): a nested or prototype Proxy
+  // must be found before the walk enumerates through its traps.
+  if (depth === 0) {
+    const proxyFound = proxyCarrierFound([value]);
+    if (proxyFound) return [proxyScanError(label, proxyFound)];
   }
   if (depth > 12) return [`${label} nested beyond the judging bound (unjudgeable identity)`];
   if (ancestors.has(value)) return [`${label} is circular (unjudgeable identity)`];
@@ -352,13 +433,24 @@ export function deepCarrierErrors(value, label, { flagUndefined = false } = {},
  * circular carrier anywhere in a judged record is invalid evidence,
  * never an exception escaping the judge as a crash (or, worse, being
  * caught upstream as a retryable error). */
-const guardedErrors = (label, fn) => {
+const guardedErrors = (label, fn, args = []) => {
+  // Round 14 P2-3 class fix: every guarded judge scans its judged
+  // graph for Proxy carriers BEFORE the impl reads a single field,
+  // so no judge can record the Proxy error and then keep judging
+  // through the traps. Callers pass every judged argument.
+  const found = proxyCarrierFound(args);
+  if (found) return [proxyScanError(label, found)];
   try { return fn(); }
   catch (error) {
     return [`${label} unjudgeable (${error?.message ?? safeCarrierShow(error)})`];
   }
 };
-const guardedVerdict = (label, fn, extra = {}) => {
+const guardedVerdict = (label, fn, extra = {}, args = []) => {
+  const found = proxyCarrierFound(args);
+  if (found) {
+    return { valid: false, ...extra,
+      errors: [proxyScanError(label, found)] };
+  }
   try { return fn(); }
   catch (error) {
     return { valid: false, ...extra,
@@ -476,6 +568,12 @@ const VALIDATION_KEYS = [...IDENTITY_CARRIERS, "status", "id", "valid",
  * like the flat type carrier (scoped).
  */
 function identityContextErrorsImpl(record, label, ctx = {}) {
+  // Early return (round 14 P2-3): recording the Proxy error from
+  // carrierKeyErrors and continuing judged ~60 fields through the
+  // traps. A Proxy record is one error, zero trap invocations.
+  if (record && typeof record === "object" && types.isProxy(record)) {
+    return [`${label} is a Proxy (unjudgeable identity)`];
+  }
   if (!Array.isArray(ctx.allowedKeys)) {
     return [`${label} judged without a declared surface allowlist (unjudgeable identity)`];
   }
@@ -764,8 +862,11 @@ function identityContextErrorsImpl(record, label, ctx = {}) {
   return errors;
 }
 export const identityContextErrors = (record, label, ctx = {}) =>
-  guardedErrors(label, () => identityContextErrorsImpl(record, label, ctx));
+  guardedErrors(label, () => identityContextErrorsImpl(record, label, ctx),
+    [record, ctx]);
 export function pinnedErrors(pinned) {
+  const proxyFound = proxyCarrierFound([pinned]);
+  if (proxyFound) return [proxyScanError("pinned", proxyFound)];
   if (!isPlainObject(pinned)) return ["pinned must be an object"];
   const errors = [...strictKeyErrors(pinned,
     ["documentTypeId", "documentTypeVersion", "mappingProfileVersion", "processingPolicyVersion"], "pinned")];
@@ -795,6 +896,12 @@ export const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
  * Ordinary JSON values encode exactly as before, so existing idempotency
  * keys and content hashes for complete inputs are unchanged. */
 export function canonical(value, ancestors = new Set()) {
+  // A Proxy has no canonical encoding and must not be read through
+  // its traps into "{}" agreement (round 14 P2-3 audit).
+  if (value && (typeof value === "object" || typeof value === "function")
+      && types.isProxy(value)) {
+    throw new TypeError("canonical: Proxy values have no canonical encoding");
+  }
   if (value === undefined) return "undefined";
   if (Object.is(value, -0)) return "-0"; // JSON.stringify(-0) === "0" would collapse sign identity
   if (typeof value === "number" && !Number.isFinite(value)) return String(value); // NaN / Infinity / -Infinity
@@ -850,6 +957,8 @@ export const contentHash = (value) => sha256(canonical(value));
 /** A baseRevisions snapshot is complete or it is not identity: exactly
  * the partner fields, each a non-negative integer. */
 export function baseRevisionErrors(baseRevisions) {
+  const proxyFound = proxyCarrierFound([baseRevisions]);
+  if (proxyFound) return [proxyScanError("baseRevisions", proxyFound)];
   if (!isPlainObject(baseRevisions)) return ["baseRevisions must be an object"];
   const errors = [...strictKeyErrors(baseRevisions, PARTNER_FIELDS, "baseRevisions")];
   for (const field of PARTNER_FIELDS) {
@@ -1530,7 +1639,7 @@ function pocStateErrorsImpl(state) {
   return errors;
 }
 export const pocStateErrors = (state) =>
-  guardedErrors("persisted state", () => pocStateErrorsImpl(state));
+  guardedErrors("persisted state", () => pocStateErrorsImpl(state), [state]);
 export const isValidPocState = (state) => pocStateErrors(state).length === 0;
 
 /**
@@ -1812,7 +1921,7 @@ function validateIdentificationImpl(output, ocrText, { allowedPaths = ["panNumbe
 
 // ---------- Reconciliation (provisional LLP partner model) ----------
 
-export const validateIdentification = (...args) => guardedVerdict("identification", () => validateIdentificationImpl(...args));
+export const validateIdentification = (...args) => guardedVerdict("identification", () => validateIdentificationImpl(...args), {}, args);
 export function normalizeValue(field, value) {
   if (value === null || value === undefined) return null;
   // Only strings are identity values. Objects/arrays/booleans/numbers are
@@ -1849,6 +1958,10 @@ const equalNormalized = (field, a, b) => {
  * `partner.name` value, and nested+flat representations that disagree
  * are ambiguous identity evidence — fail closed, never pick one. */
 export function partnerValuesFromMapping(output) {
+  const proxyFound = proxyCarrierFound([output]);
+  if (proxyFound) {
+    throw new TypeError(`partnerValuesFromMapping: ${proxyScanError("mapping output", proxyFound)}`);
+  }
   if (!isPlainObject(output)) throw new TypeError("partnerValuesFromMapping: mapping output must be an object");
   // Strict output shape (round 7 P2-2): only partner.* targets may
   // ride in the output; extra identity carriers or symbol keys are
@@ -2043,8 +2156,12 @@ function applicationShapeErrorsImpl(application) {
 }
 
 
-export const applicationShapeErrors = (...args) => guardedErrors("application", () => applicationShapeErrorsImpl(...args));
+export const applicationShapeErrors = (...args) => guardedErrors("application", () => applicationShapeErrorsImpl(...args), args);
 export function reconcile(application, binding, mappingOutput) {
+  const proxyFound = proxyCarrierFound([binding, mappingOutput]);
+  if (proxyFound) {
+    throw new TypeError(`reconcile: ${proxyScanError("binding/mapping output", proxyFound)}`);
+  }
   const shapeErrors = applicationShapeErrors(application);
   if (shapeErrors.length) throw new TypeError(`reconcile: corrupt application state: ${shapeErrors.join("; ")}`);
   if (!isPlainObject(binding)
@@ -2267,6 +2384,9 @@ export function decideResume(state, status, { now = Date.now() } = {}) {
  */
 export function decideStarter(existing, request, { now = Date.now() } = {}) {
   if (!Number.isFinite(now)) throw new TypeError(`decideStarter: now must be a finite timestamp, got ${now}`);
+  if (proxyCarrierFound([request])) {
+    throw new TypeError("decideStarter: request requires seed, orgId, baseUrl, applicationId, partnerId, slot, generation+sequence >= 1, contentSha256 and complete pinned versions");
+  }
   // The request identity must be complete: absent request fields must
   // not agree with absent intent fields as "same logical operation".
   if (!isPlainObject(request) || !isValidSeed(request.seed)
@@ -2376,6 +2496,10 @@ export function decideStarter(existing, request, { now = Date.now() } = {}) {
 // id:null / mappingResult:null agreed by being ignored.
 export const presentFieldErrors = (record, expectedByField, label) => {
   const errors = [];
+  // A Proxy record previously trapped once and returned [] agreement
+  // (round 14 P2-3 audit); it is unjudgeable, never absent carriers.
+  const proxyFound = proxyCarrierFound([record, expectedByField]);
+  if (proxyFound) return [proxyScanError(label, proxyFound)];
   if (!isPlainObject(record)) return errors;
   for (const [field, expected] of Object.entries(expectedByField)) {
     if (Object.hasOwn(record, field) && !presentEqual(record[field], expected)) {
@@ -2402,7 +2526,7 @@ function externalRefErrorsImpl(record, label, expectedRef) {
   ];
 }
 
-export const externalRefErrors = (...args) => guardedErrors("externalRef", () => externalRefErrorsImpl(...args));
+export const externalRefErrors = (...args) => guardedErrors("externalRef", () => externalRefErrorsImpl(...args), args);
 /** pinnedVersions carrier: every kind present is judged — documentType,
  * mappingProfile and processingPolicy against the pins, contract/output
  * schema versions against "1" — and an unknown kind is unjudgeable
@@ -2447,7 +2571,7 @@ function pinnedVersionsErrorsImpl(record, label, pinned) {
   return errors;
 }
 
-export const pinnedVersionsErrors = (...args) => guardedErrors("pinnedVersions", () => pinnedVersionsErrorsImpl(...args));
+export const pinnedVersionsErrors = (...args) => guardedErrors("pinnedVersions", () => pinnedVersionsErrorsImpl(...args), args);
 /** Document-type identity carriers on any server record: flat,
  * declared, typeResolution and pinnedVersions forms must all agree
  * with the pin when present (incl. null). */
@@ -2494,7 +2618,7 @@ function typeCarrierErrorsImpl(record, label, pinned, expectedRef) {
 }
 
 
-export const typeCarrierErrors = (...args) => guardedErrors("type carriers", () => typeCarrierErrorsImpl(...args));
+export const typeCarrierErrors = (...args) => guardedErrors("type carriers", () => typeCarrierErrorsImpl(...args), args);
 /**
  * Expired-start run adoption: positive identity only, two-sided. Every
  * pin — documentTypeId AND documentTypeVersion, mapping profile id +
@@ -2646,7 +2770,10 @@ function selectExpiredStartRunImpl(runs, { pinned, documentId, expectedOrgId, in
 }
 
 
-export const selectExpiredStartRun = (...args) => { try { return selectExpiredStartRunImpl(...args); } catch { return { outcome: "ambiguous", candidates: [], blockers: [] }; } };
+export const selectExpiredStartRun = (...args) => {
+  if (proxyCarrierFound(args)) return { outcome: "ambiguous", candidates: [], blockers: [] };
+  try { return selectExpiredStartRunImpl(...args); } catch { return { outcome: "ambiguous", candidates: [], blockers: [] }; }
+};
 /**
  * Effective-processing pin identity (round 4 class fix). Required
  * carriers — processing policy id+version, mapping profile id+version,
@@ -2928,7 +3055,7 @@ function effectiveProcessingErrorsImpl(eff, pinned, ctx = {}
   return errors;
 }
 
-export const effectiveProcessingErrors = (...args) => guardedErrors("effectiveProcessing", () => effectiveProcessingErrorsImpl(...args));
+export const effectiveProcessingErrors = (...args) => guardedErrors("effectiveProcessing", () => effectiveProcessingErrorsImpl(...args), args);
 /** runStatus/mappingStatus carriers (real status envelope, probe
  * 2026-12-28: status complete + runStatus succeeded + mappingStatus
  * complete). Present carriers must agree with the envelope status; a
@@ -2969,7 +3096,7 @@ function runStatusCarrierErrorsImpl(record, label, carryingStatus) {
 }
 
 
-export const runStatusCarrierErrors = (...args) => guardedErrors("run status carriers", () => runStatusCarrierErrorsImpl(...args));
+export const runStatusCarrierErrors = (...args) => guardedErrors("run status carriers", () => runStatusCarrierErrorsImpl(...args), args);
 /**
  * ONE start-acceptance identity check for every acceptance path
  * (starter + same-key replay; round 4 P1-2: replay previously judged
@@ -3313,7 +3440,7 @@ function mappingExtractionCarrierErrorsImpl(record, label, ctx = {}
   }
   return errors;
 }
-export const mappingExtractionCarrierErrors = (...args) => guardedErrors("mapping/extraction carriers", () => mappingExtractionCarrierErrorsImpl(...args));
+export const mappingExtractionCarrierErrors = (...args) => guardedErrors("mapping/extraction carriers", () => mappingExtractionCarrierErrorsImpl(...args), args);
 function verifyStartAcceptanceImpl(started, { documentId, pinned, expectedOrgId, externalRef,
                                                  applicationId, partnerId, slot }
  = {}) {
@@ -3372,7 +3499,7 @@ function verifyStartAcceptanceImpl(started, { documentId, pinned, expectedOrgId,
   return { valid: errors.length === 0, errors, runId: runIds.length && new Set(runIds).size === 1 ? runIds[0] : null };
 }
 
-export const verifyStartAcceptance = (...args) => guardedVerdict("start acceptance", () => verifyStartAcceptanceImpl(...args), { runId: null });
+export const verifyStartAcceptance = (...args) => guardedVerdict("start acceptance", () => verifyStartAcceptanceImpl(...args), { runId: null }, args);
 /**
  * Status/result envelope identity (round 4 P1-3). Real staging envelope
  * (read-only shape probe 2026-12-28): fullProcessingRunId,
@@ -3471,7 +3598,7 @@ function verifyRunEnvelopeImpl(envelope, { runId, documentId, pinned, expectedOr
   return { valid: errors.length === 0, errors };
 }
 
-export const verifyRunEnvelope = (...args) => guardedVerdict("run envelope", () => verifyRunEnvelopeImpl(...args));
+export const verifyRunEnvelope = (...args) => guardedVerdict("run envelope", () => verifyRunEnvelopeImpl(...args), {}, args);
 /**
  * Completion fencing: fencingToken and inputFingerprint must be PRESENT
  * (non-empty strings) on the claim and equal on the result. Absent on
@@ -3574,7 +3701,7 @@ function verifyCompletionFencingImpl(claim, result, ctx = {}
   return { valid: errors.length === 0, errors };
 }
 
-export const verifyCompletionFencing = (...args) => guardedVerdict("completion fencing", () => verifyCompletionFencingImpl(...args));
+export const verifyCompletionFencing = (...args) => guardedVerdict("completion fencing", () => verifyCompletionFencingImpl(...args), {}, args);
 /** Every present carrier on a task packet (claim-local or server):
  * pinnedVersions other kinds, document org/externalRef/type forms,
  * input classification/documentType, mappingProfile and
@@ -3712,7 +3839,7 @@ function packetCarrierErrorsImpl(packet, label, { pinned, documentId, expectedOr
   return errors;
 }
 
-export const packetCarrierErrors = (...args) => guardedErrors("packet", () => packetCarrierErrorsImpl(...args));
+export const packetCarrierErrors = (...args) => guardedErrors("packet", () => packetCarrierErrorsImpl(...args), args);
 /**
  * Server-packet binding for worker completion (round 3 finding 1).
  * verifyCompletionFencing alone compared two LOCAL files (claim.json vs
@@ -3815,7 +3942,7 @@ function verifyServerPacketBindingImpl(state, claim, result, serverPacket, { aut
   return { valid: errors.length === 0, errors, serverOcrText: typeof serverOcr === "string" ? serverOcr : null };
 }
 
-export const verifyServerPacketBinding = (...args) => guardedVerdict("server packet binding", () => verifyServerPacketBindingImpl(...args), { serverOcrText: null });
+export const verifyServerPacketBinding = (...args) => guardedVerdict("server packet binding", () => verifyServerPacketBindingImpl(...args), { serverOcrText: null }, args);
 /**
  * ExternalRef recovery selection: exactly one live match may be adopted.
  * Zero = not found (stop, manual reconciliation); more than one =
@@ -3885,7 +4012,7 @@ function documentCarrierErrorsImpl(doc, ctx = {}
       status: ctx.deletedStatusOnly === true ? "complete" : doc.status }));
   return errors;
 }
-export const documentCarrierErrors = (...args) => guardedErrors("document", () => documentCarrierErrorsImpl(...args));
+export const documentCarrierErrors = (...args) => guardedErrors("document", () => documentCarrierErrorsImpl(...args), args);
 function selectExternalRefMatchImpl(documents, externalRef, ctx = {}) {
   if (!Array.isArray(documents)) throw new TypeError("selectExternalRefMatch: documents must be an array");
   if (!isPlainObject(externalRef) || !isNonEmptyString(externalRef.type) || !isNonEmptyString(externalRef.id)) {
@@ -3921,6 +4048,7 @@ function selectExternalRefMatchImpl(documents, externalRef, ctx = {}) {
 }
 
 export const selectExternalRefMatch = (...args) => {
+  if (proxyCarrierFound(args)) return { outcome: "ambiguous", matches: [], blockers: [] };
   try { return selectExternalRefMatchImpl(...args); }
   catch (error) {
     // Programming-contract TypeErrors (non-array candidates) stay loud;
@@ -4031,7 +4159,7 @@ function verifyClaimBindingImpl(state, claim, { authenticatedOrgId }
   return { valid: errors.length === 0, errors };
 }
 
-export const verifyClaimBinding = (...args) => guardedVerdict("claim binding", () => verifyClaimBindingImpl(...args));
+export const verifyClaimBinding = (...args) => guardedVerdict("claim binding", () => verifyClaimBindingImpl(...args), {}, args);
 /** Namespaced Phase 0 config definitions (provisional LLP partner model). */
 export function configDefinitions(configVersion) {
   if (!isPositiveInt(configVersion)) throw new TypeError(`configDefinitions: configVersion must be a positive integer, got ${configVersion}`);
@@ -4094,6 +4222,7 @@ const SERVER_FIELDS = ["orgId", "tenantId", "organizationId", "version", "status
  * informationIdentification alias (defaults strategy), mapping
  * (defaults strategy). Null when the definition cannot derive it. */
 export function derivedPolicyStages(definition) {
+  if (proxyCarrierFound([definition])) return null;
   if (!isPlainObject(definition) || !isPlainObject(definition.classification)
       || !isNonEmptyString(definition.classification.strategy)
       || !isNonEmptyString(definition.defaults?.extraction?.strategy)
@@ -4116,6 +4245,7 @@ function sameConfigContentImpl(kind, definition, stored, { expectedOrgId } = {})
   if (!isNonEmptyString(expectedOrgId)) {
     throw new TypeError("sameConfigContent: expectedOrgId is required (omitting it previously agreed with a mismatched stored org)");
   }
+  if (proxyCarrierFound([definition, stored])) return false;
   if (!isPlainObject(definition) || !isPlainObject(stored)) return false;
   // Server-owned fields are stripped from content comparison only
   // after being judged (round 7 P2-7): org present-equal, version a
@@ -4239,6 +4369,10 @@ export function boundedInt(value, { fallback, min, max, name }) {
  * still trip the preflight. Use-case bindings are hashed separately.
  */
 export function workspaceHashExcludingPhase0(workspace) {
+  const workspaceProxy = proxyCarrierFound([workspace]);
+  if (workspaceProxy) {
+    throw new TypeError(`workspaceHashExcludingPhase0: ${proxyScanError("workspace", workspaceProxy)}`);
+  }
   // Absent/corrupt workspace must never hash to a value that agrees
   // with itself before/after. Real register shape (probe 2026-12-28):
   // exactly WORKSPACE_KINDS kinds (processingPolicies is not a register
@@ -4494,7 +4628,7 @@ export const uploadReceiptErrors = (upload, ctx = {}) =>
       errors.push("upload document deletedAt present non-null");
     }
     return errors;
-  });
+  }, [upload, ctx]);
 
 export const heartbeatErrors = (beat, ctx = {}) =>
   guardedErrors("heartbeat", () => {
@@ -4553,7 +4687,7 @@ export const heartbeatErrors = (beat, ctx = {}) =>
       }
     }
     return errors;
-  });
+  }, [beat, ctx]);
 
 export const validationErrors = (validation, ctx = {}) =>
   guardedErrors("validation", () => {
@@ -4641,4 +4775,4 @@ export const validationErrors = (validation, ctx = {}) =>
       }
     }
     return errors;
-  });
+  }, [validation, ctx]);

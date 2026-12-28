@@ -204,8 +204,14 @@ const V8_STACK_GETTER = V8_STACK_DESCRIPTOR?.get;
 const V8_STACK_SETTER = V8_STACK_DESCRIPTOR?.set;
 export const isNotFound = (error) => {
   if (!error || typeof error !== "object" || types.isProxy(error)
-      || Array.isArray(error)
-      || error instanceof Map || error instanceof Set) return false;
+      || Array.isArray(error)) return false;
+  // Proxy prototype check before instanceof (round 14 audit):
+  // instanceof walks the chain through the Proxy's traps.
+  for (let proto = Object.getPrototypeOf(error); proto;
+       proto = Object.getPrototypeOf(proto)) {
+    if (types.isProxy(proto)) return false;
+  }
+  if (error instanceof Map || error instanceof Set) return false;
   // Whole-graph VALUE judging (round 11 P2-1): rounds 6-10 enumerated
   // foreign tokens/spellings and each round a new value read as plain
   // absence (hint quota/gone/something_else, http/meta numeric 403,
@@ -286,6 +292,31 @@ export const isNotFound = (error) => {
   // huge object's own (non-enumerable/symbol) names remains
   // runtime O(n) (~0.1s at 200k) — no bounded own-name API exists;
   // judging itself stops at the entry bound.
+  // Round 14 residuals on a145a10: (P2-1) absence-shaped prose
+  // counted the missing/absent marker without judging polarity —
+  // "document is not missing", "not missing" and "no missing
+  // document" read as absence; a not/no governing missing/absent
+  // (structured phrase: intervening determiners/copula/nouns only)
+  // now vetoes in message/detail/stack alike. (P2-2) synonym
+  // VALUES under allowlisted keys (id "wrongOrg", requestId
+  // "notAuthorized", statusId "subscriptionLapsed", x-request-id
+  // "wrongOrg", url reason "accountSuspended", href
+  // "not-authorized") were shape-only vocabularies; id/url values
+  // are now segment-scanned (camel/kebab/percent-decoded segments
+  // and adjacent combos) and content-type is an exact media
+  // allowlist (application/json, application/problem+json,
+  // text/plain, optional charset) — "application/account-
+  // suspended" and any unprobed media type fail closed, disclosed.
+  // (P2-4) status carriers are scalar carriers: a container under
+  // status ({status:{code:"not_found"}}, {status:[{status:404}]})
+  // vetoes instead of laundering proof through its interior, and
+  // the prototype-chain constructor is judged vocabulary —
+  // TenantMismatchError/ForbiddenError (and any other subclass or
+  // plain/exotic class) beside a 404 is not absence whatever its
+  // name reads; NotFoundError is pinned legit (the SDK absence
+  // class, name already allowlisted round 13). Residual, scoped:
+  // a constructor deliberately renamed to an allowlisted name is
+  // indistinguishable from that class by name vocabulary alone.
   if (prototypePollutionErrors("error").length > 0) return false;
   const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate|quota|gone|exceeded|throttl|payment|insufficient|billing|unauthenticated|invalid|deleted|revoked/i;
   const ABSENCE = new Set(["not_found", "not-found", "notfound",
@@ -341,6 +372,7 @@ export const isNotFound = (error) => {
   // detail/details may carry a judged container as well as prose;
   // every other prose key is scalar-only.
   const isScalarKey = (key) => SCALAR_KEYS.has(key)
+    || STATUS_KEYS.has(key)
     || key === "message" || key === "title" || key === "statusText"
     || ID_KEYS.has(key) || TIMESTAMP_KEYS.has(key)
     || isContentTypeKey(key) || key === "name" || key === "method"
@@ -365,6 +397,28 @@ export const isNotFound = (error) => {
       .split(/\s+/).filter(Boolean);
     if (tokens.length === 0
         || !tokens.every((token) => PROSE_WORDS.has(token))) return false;
+    // Polarity (round 14 P2-1): a not/no governing missing/absent
+    // inverts the marker — "document is not missing", "no missing
+    // document" assert presence. Structured phrase only: the
+    // negation sits within three tokens before missing/absent with
+    // nothing but determiners/copula/nouns intervening, so legit
+    // "no such document" / "document not found, missing" (such /
+    // found intervening) still pass.
+    const GOVERNED_FILLER = new Set(["a", "an", "the", "is", "was",
+      "are", "were", "be", "been", "requested", "document",
+      "resource", "record", "file", "item", "entity", "object",
+      "configuration", "config", "version", "run", "task",
+      "profile", "policy", "type", "request"]);
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i] !== "missing" && tokens[i] !== "absent") continue;
+      for (let j = Math.max(0, i - 3); j < i; j += 1) {
+        if ((tokens[j] === "not" || tokens[j] === "no")
+            && tokens.slice(j + 1, i)
+              .every((token) => GOVERNED_FILLER.has(token))) {
+          return false;
+        }
+      }
+    }
     const joined = tokens.join(" ");
     return joined.includes("not found") || joined.includes("not exist")
       || joined.includes("doesnt exist") || joined.includes("dont exist")
@@ -372,6 +426,65 @@ export const isNotFound = (error) => {
       || tokens.includes("absent")
       || (tokens.includes("404")
         && (tokens.includes("status") || tokens.includes("http")));
+  };
+  // Synonym segment scan for id/url values (round 14 P2-2): the
+  // allowlisted key does not make its value benign — segments are
+  // split on camelCase/kebab/snake/digit boundaries after percent-
+  // decoding, single synonym segments and adjacent combos veto,
+  // and concatenated forms (wrongorg/notauthorized) veto joined.
+  const SYNONYM_SEGMENTS = new Set(["wrong", "restricted",
+    "suspended", "blocked", "locked", "unpaid", "overdue",
+    "disabled", "inactive", "lapsed"]);
+  const SYNONYM_COMBOS = [["not", "authorized"], ["not", "owner"],
+    ["no", "access"], ["access", "restricted"],
+    ["access", "denied"], ["account", "suspended"],
+    ["account", "closed"], ["account", "locked"],
+    ["account", "disabled"], ["subscription", "lapsed"],
+    ["auth", "failed"], ["auth", "failure"],
+    ["tenant", "mismatch"], ["wrong", "org"],
+    ["wrong", "organization"], ["wrong", "tenant"],
+    ["someone", "else"]];
+  const SYNONYM_JOINED = ["wrongorg", "notauthorized", "notowner",
+    "noaccess", "accessrestricted", "accountsuspended",
+    "accountclosed", "subscriptionlapsed", "authfailed",
+    "tenantmismatch"];
+  const synonymSegmentsOk = (value) => {
+    let decoded = value;
+    try {
+      // Bounded repeated decoding: double-encoding (%252D) must
+      // not launder a segment boundary.
+      for (let i = 0; i < 3; i += 1) {
+        const next = decodeURIComponent(decoded);
+        if (next === decoded) break;
+        decoded = next;
+      }
+    } catch { return false; }
+    const segments = decoded
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/([a-zA-Z])([0-9])/g, "$1 $2")
+      .replace(/([0-9])([a-zA-Z])/g, "$1 $2")
+      .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (segments.some((segment) => SYNONYM_SEGMENTS.has(segment))) {
+      return false;
+    }
+    for (let i = 0; i + 1 < segments.length; i += 1) {
+      if (SYNONYM_COMBOS.some(([a, b]) => (segments[i] === a
+          && segments[i + 1] === b) || (segments[i] === b
+          && segments[i + 1] === a))) return false;
+    }
+    const joined = segments.join("");
+    return !SYNONYM_JOINED.some((phrase) => joined.includes(phrase));
+  };
+  // Exact media allowlist (round 14 P2-2): shape-probed error
+  // media only, optional charset; any other type/subtype or
+  // parameter is unjudged vocabulary and fails closed.
+  const MEDIA_TYPES = new Set(["application/json",
+    "application/problem+json", "text/plain"]);
+  const mediaTypeOk = (value) => {
+    const match = value.match(
+      /^([a-z]+\/[a-z0-9.+-]+)(\s*;\s*charset=(utf-8|us-ascii))?$/i);
+    return Boolean(match) && MEDIA_TYPES.has(match[1].toLowerCase());
   };
   let statusProof = 0;
   const stringOk = (value, key) => {
@@ -393,10 +506,11 @@ export const isNotFound = (error) => {
       return value === "Error" || value === "AggregateError"
         || value === "NotFoundError";
     }
-    if (isContentTypeKey(key)) {
-      return /^[\w.+-]+\/[\w.+-]+(;\s*[\w-]+=[\w.+-]+)?$/.test(value);
+    if (isContentTypeKey(key)) return mediaTypeOk(value);
+    if (ID_KEYS.has(key)) {
+      return /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value)
+        && synonymSegmentsOk(value);
     }
-    if (ID_KEYS.has(key)) return /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value);
     if (TIMESTAMP_KEYS.has(key)) {
       return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/
         .test(value);
@@ -406,7 +520,8 @@ export const isNotFound = (error) => {
         .includes(value);
     }
     if (key === "url" || key === "href" || key === "link") {
-      return /^https?:\/\/\S+$/.test(value);
+      return /^https?:\/\/\S+$/.test(value)
+        && synonymSegmentsOk(value);
     }
     if (ABSENCE.has(value.toLowerCase())) return true; // exact only
     // Prose is only a message/detail/details/title/statusText
@@ -545,6 +660,14 @@ export const isNotFound = (error) => {
     // traps can hide carriers from every enumeration below; it is
     // unjudgeable evidence wherever it appears (round 13 minor).
     if (types.isProxy(node)) return false;
+    // A Proxy prototype traps through instanceof/enumeration
+    // (round 14 audit: Object.create(proxy) read as absence with
+    // 10 trap calls); walk the chain by getPrototypeOf only,
+    // stopping at the Proxy itself without invoking it.
+    for (let proto = Object.getPrototypeOf(node); proto;
+         proto = Object.getPrototypeOf(proto)) {
+      if (types.isProxy(proto)) return false;
+    }
     if (visiting.has(node)) return true; // true cycle on this path
     visiting.add(node);
     try {
@@ -588,9 +711,28 @@ export const isNotFound = (error) => {
              && ancestor !== Array.prototype) {
         if (Object.getOwnPropertySymbols(ancestor).length > 0) return false;
         for (const key of Object.getOwnPropertyNames(ancestor)) {
-          if (key === "constructor") continue;
           const descriptor = Object.getOwnPropertyDescriptor(ancestor, key);
           if (!descriptor) continue;
+          if (key === "constructor") {
+            // Constructor name is judged vocabulary (round 14
+            // P2-4): TenantMismatchError/ForbiddenError instances
+            // read name "Error" and passed beside a 404 because
+            // the constructor was skipped. Only the shape-probed
+            // error/container classes pass; NotFoundError is the
+            // pinned legit SDK absence class. The name is read by
+            // descriptor, never through a getter.
+            if (descriptor.get || descriptor.set
+                || typeof descriptor.value !== "function") return false;
+            const nameDescriptor = Object.getOwnPropertyDescriptor(
+              descriptor.value, "name");
+            const constructorName = nameDescriptor
+              && !nameDescriptor.get && !nameDescriptor.set
+              ? nameDescriptor.value : null;
+            if (!["Object", "Array", "Map", "Set", "Error",
+                  "AggregateError", "NotFoundError"]
+                .includes(constructorName)) return false;
+            continue;
+          }
           if (descriptor.get || descriptor.set) return false;
           if (typeof descriptor.value === "function") continue;
           if (key === "name" && typeof descriptor.value === "string"

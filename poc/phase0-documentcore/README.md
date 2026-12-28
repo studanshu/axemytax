@@ -394,6 +394,28 @@ a rule: unknown carriers (`note`/`hint`/`documentId`/`createdAt`/
 server header), subclass error names, generic prose. Regression
 suite `test/review-round13.test.mjs` (6 tests, 0/6 on 1ce39d5
 before the fix; full POC 210/210, site 20/20, build green).
+Round 14 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): prose polarity is
+structured (a not/no governing missing/absent vetoes
+message/detail/stack — "document is not missing" and "no missing
+document" assert presence); allowlisted-key values are judged
+vocabulary (id/url synonym segment scan incl. camel/kebab/
+concatenated/percent-encoded forms, content-type exact media
+allowlist `application/json`/`application/problem+json`/
+`text/plain` with optional charset — unprobed media types fail
+closed, disclosed); judging never invokes Proxy traps (every
+guarded judge descriptor-scans its judged graph for Proxy
+carriers — nested/Map/Set/symbol/accessor/prototype — before
+reading a field, `identityContextErrors`/`symbolKeyErrors`
+early-return, zero trap calls); status carriers are scalar (a
+container under status vetoes) and the prototype-chain
+constructor is judged (`TenantMismatchError`/`ForbiddenError`
+beside a 404 veto whatever their name reads, `NotFoundError`
+pinned legit as the SDK absence class; renamed-constructor
+residual disclosed). Regression suite
+`test/review-round14.test.mjs` (5 tests, 0/5 on a145a10 before
+the fix; full POC 215/215, site 20/20, build green).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

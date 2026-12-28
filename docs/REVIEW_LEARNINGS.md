@@ -903,3 +903,68 @@ one would be fabrication.
   Round 13 was offline/fake only: no DocumentCore/staging contact
   after the 429 hard stop; staging seed phase0-007 completion
   remains unverified (gate 10 partial).
+
+## 2026-12-28 — Round 14 re-review of a145a10 (NOT READY, no P1; POC 210)
+
+- **Finding:** P2-1 prose polarity inversion — "document is not
+  missing/absent", "not missing", "no missing document" read as
+  absence in message/detail/stack. P2-2 synonym values under
+  allowlisted keys — id `wrongOrg`, requestId `notAuthorized`,
+  statusId `subscriptionLapsed`, headers x-request-id `wrongOrg`,
+  url reason `accountSuspended`, href `not-authorized`,
+  content-type `application/account-suspended` read as absence.
+  P2-3 identity judge invoked ~60 Proxy traps (mutation from
+  judging); exported `symbolKeyErrors` trapped and returned []
+  agreement. P2-4 status container laundering
+  (`{status:{code:"not_found"}}` beside a proof,
+  `{status:[{status:404}]}`) and subclass constructor laundering
+  (`TenantMismatchError`/`ForbiddenError` instances reading name
+  "Error") read as absence.
+- **Category:** authorization/tenancy | contract | negative testing
+- **Root cause:** round-13 default-deny judged key names and prose
+  words, but not prose polarity (the marker counted without its
+  governing negation), not the values of allowlisted id/url/
+  content-type carriers (shape-only vocabularies), and not the
+  constructor on the prototype chain (skipped as a method-like
+  carrier); status was missing from the scalar-carrier set, so a
+  container interior laundered proof. Proxy handling recorded
+  the error in one judge and then kept judging through the traps
+  in the next — a verdict without an early return is still
+  reading judged code.
+- **Pattern audit:** every prose surface (message/detail/details/
+  title/statusText, stack non-frame lines) shares structured
+  polarity; every id/url carrier (id/requestId/statusId/
+  x-request-id/url/href/link, nested/Map/array alike) shares the
+  segment scan (camel/kebab/snake/digit segments, combos either
+  order, concatenated and repeatedly percent-decoded forms);
+  content-type/contentType exact media allowlist; every status
+  spelling scalar; every prototype-chain constructor judged
+  (plain/exotic/subclass classes veto, `NotFoundError` pinned
+  legit). Proxy audit across all judges: central descriptor-only
+  scan in the guarded wrappers (nested/Map/Set/symbol/accessor/
+  prototype carriers, bounded) before any impl reads a field,
+  early return in `identityContextErrorsImpl`/`symbolKeyErrors`,
+  and the unguarded judges (pinned/baseRevision/presentField/
+  carrier/deep/canonical/partnerValues/reconcile/decideStarter/
+  select*/sameConfig/derivedPolicyStages/workspaceHash) audited
+  to the same zero-trap rule, Proxy-prototype included.
+- **Prevention:** polarity is part of the phrase, not a word
+  count; an allowlisted key never makes its value benign — value
+  vocabularies are exact or segment-judged, never shape-only;
+  scalar carriers carry scalars, including status; class
+  identity is vocabulary and is judged, with the legit subclass
+  pinned explicitly; judging never invokes judged code — a
+  Proxy anywhere in the judged graph is one error and zero trap
+  invocations. Disclosed legit breaks/residuals: unprobed media
+  types and synonym-segment ids/urls fail closed until
+  shape-probed; a constructor renamed to an allowlisted name is
+  indistinguishable by name alone.
+- **Regression test:** `poc/phase0-documentcore/test/review-round14.test.mjs`
+  (5 tests importing only exports that existed on a145a10; 0/5
+  before the fix, counting-Proxy zero-trap assertions included).
+  No assertion weakened; no `src/` or package files touched;
+  synthetic only. Full POC 215/215, site 20/20, `CI=false npm
+  run build` green after. Round 14 was offline/fake only: no
+  DocumentCore/staging contact after the 429 hard stop; staging
+  seed phase0-007 completion remains unverified (gate 10
+  partial).

@@ -454,6 +454,37 @@ marked, until the backend repo exists and proves them.
   staging contact after the 429 hard stop; staging seed
   phase0-007 completion remains UNVERIFIED (gate item 10
   partial).
+  Round 14: absence prose polarity is structured — a not/no
+  governing missing/absent (determiners/copula/nouns intervening
+  only) vetoes message/detail/stack alike ("document is not
+  missing", "no missing document" assert presence, never
+  absence). Allowlisted-key VALUES are judged vocabulary: id/url
+  values are synonym segment-scanned (camel/kebab/snake/digit
+  segments, adjacent combos either order, concatenated and
+  percent-encoded forms; `wrongOrg`/`notAuthorized`/
+  `subscriptionLapsed`/`accountSuspended` under id/requestId/
+  statusId/x-request-id/url/href veto) and content-type is an
+  exact media allowlist (`application/json`,
+  `application/problem+json`, `text/plain`, optional charset;
+  unprobed media types fail closed, disclosed). Judging never
+  invokes judged code: every guarded judge scans its judged
+  graph for Proxy carriers (nested/Map/Set/symbol/accessor/
+  prototype, descriptor-only, bounded) before reading a field,
+  `identityContextErrorsImpl` and the exported `symbolKeyErrors`
+  early-return on Proxy — zero trap invocations, no mutation
+  side effects from judging. Status carriers are scalar
+  carriers (a container under status vetoes, never launders
+  proof through its interior) and the prototype-chain
+  constructor is judged vocabulary (`TenantMismatchError`/
+  `ForbiddenError`/plain/exotic classes beside a 404 veto;
+  `NotFoundError` pinned legit as the SDK absence class;
+  residual: a constructor renamed to an allowlisted name is
+  indistinguishable by name alone). Verified:
+  `test/review-round14.test.mjs` (5 tests, 0/5 on a145a10) +
+  full POC 215/215, site 20/20, build green. Round 14 was
+  offline/fake only — no DocumentCore/staging contact after the
+  429 hard stop; staging seed phase0-007 completion remains
+  UNVERIFIED (gate item 10 partial).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
