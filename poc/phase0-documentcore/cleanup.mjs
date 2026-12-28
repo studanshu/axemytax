@@ -68,7 +68,15 @@ if (isNonEmptyString(state.receipts?.documentId)) {
       report.document = { id: state.receipts.documentId, error: "delete response missing id/deletedAt identity; soft-delete unproven", semantics: "soft-delete attempted" };
       report.leftovers.push(`document ${state.receipts.documentId} may remain`);
     } else {
-      report.document = { id: state.receipts.documentId, result: deleted, semantics: "soft-delete only" };
+      // Evidence is minimized (round 10 minor): the whole delete
+      // response may carry mapping output/extracted values; only the
+      // soft-delete proof (id + deletedAt + status) is persisted or
+      // printed, never document content.
+      report.document = { id: state.receipts.documentId,
+        result: { id: deleted.id, deletedAt: deleted.deletedAt,
+          ...(typeof deleted.status === "string"
+            ? { status: deleted.status } : {}) },
+        semantics: "soft-delete only" };
     }
   } catch (error) {
     // Ownership loss is never swallowed into a per-item error: stop

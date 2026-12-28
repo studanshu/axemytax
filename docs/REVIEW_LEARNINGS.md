@@ -652,3 +652,81 @@ one would be fabrication.
   was offline/fake only: no DocumentCore/staging contact after the
   429 hard stop; staging seed phase0-007 completion remains
   unverified (gate 10 partial).
+
+## 2026-12-28 — Round 10 re-review of 10be2e1 (NOT READY, no P1; POC 183, site 20 named pass)
+
+- **Finding:** P2-1 allowlisted-but-unjudged carriers: `mappingRunId`/
+  `extractionId`/status trio foreign valid on all surfaces, heartbeat
+  `claimId` uncompared, extraction `{}`/`{id other}`/`{status
+  complete}` adoption-unique, provenance field/targetPath/source
+  unbound with confidence-only valid, mapping input `extractionId`
+  singular uncompared. P2-2 eff attempt interiors (provider object/
+  fallback/requestedStrategy/status trio/workerPool/source)
+  adoption-unique, `fallbackHistory` foreign/BigInt valid then
+  throwing out of receipt JSON, stage status/runStatus failed valid.
+  P2-3 `isNotFound` spelling enumeration lagged again
+  (reason/errorType/error_type/kind/detail/title/message tenant,
+  `httpStatusCode`/`responseCode` 403, `statusText` Forbidden, array
+  extra prop, Map, inherited non-enumerable/symbol/`meta: true`).
+  P2-4 legit breaks: validation `id` rejected (`VALIDATION_KEYS`
+  omits `id`, dead judge), cleanup `deleted: true` rejected
+  (allowance not threaded). Minor: marker precedence (quarantined
+  post-submission+removed, stale+submitted+removed+legacy valid);
+  workspace summary/`defaultPipeline`/register timestamps denylist;
+  Object.prototype pollution carriers; validation references kind/id
+  mismatch; cleanup evidence printing the whole delete response
+  (mapping output).
+- **Category:** authorization/tenancy | contract | state machine |
+  negative testing
+- **Root cause:** round-9 allowlists declared carriers without a
+  judging rule for each — an allowlist entry is a promise to judge,
+  and unjudged entries agreed exactly like denylist omissions;
+  attempts were judged by a weaker subset than stages; error-graph
+  judging enumerated spellings instead of judging values; allowances
+  existed in one judge and were not threaded to the judge that
+  actually rejected the legitimate shape; evidence persisted the
+  server response instead of the proof.
+- **Pattern audit:** every surface allowlist re-audited carrier by
+  carrier (acceptance/envelope/adoption/eff+stages+attempts/mapping+
+  input+provenance/extraction+classification/claim/result/packet+
+  input/document/nested document/upload/heartbeat/validation, plus
+  consumer-org document-type proof): status trio and
+  `mappingRunId`/`extractionId` removed from the identity base and
+  re-added only where judged; stage/attempt/packet-stage interiors
+  unified in one routing judge; `isNotFound` rewritten as
+  whole-graph value judging (foreign-token strings, carrier-shaped
+  keys, containers, Map/Set, array extra props, inherited/
+  non-enumerable/symbol/accessor carriers, prototype pollution);
+  deep-carrier walk now flags BigInt/non-finite/accessor/
+  non-enumerable/hole carriers; workspace summary/`defaultPipeline`
+  allowlisted and register timestamps/reference kinds judged;
+  cleanup evidence minimized.
+- **Prevention:** status vocabulary per surface and run/mapping-
+  status coherence against the carrying status; `mappingRunId`
+  corroborated across surfaces or equal to the mapping id (sole
+  carrier unbound; corroborated agreement is server-consistent
+  identity, not an authority — disclosed scoped); `extractionId`
+  bound to extraction/mapping input, input singular compared and
+  alone unbound; heartbeat `claimId` compared with the claim
+  threaded from the script; extraction positively carries org +
+  document + status/resolution; provenance bound to its target;
+  pinned stage/attempt routing interiors, non-empty
+  `fallbackHistory` unjudgeable until shape-probed; validation `id`
+  allowlisted+judged and reference kind/id bound; cleanup
+  `deleted: true` under the threaded cleanup-only allowance, never
+  nested; marker reason by reconcile precedence; prototype
+  pollution fails judges closed. Scoped fail-closed disclosures:
+  unprobed summary/`fallbackHistory`/stage source/workerPool
+  vocabulary, `isNotFound` foreign-token mentions in legitimate
+  message/URL, and carrier-shaped error fields describing something
+  other than the error.
+- **Regression test:** `poc/phase0-documentcore/test/review-round10.test.mjs`
+  (12 tests importing only exports that existed on 10be2e1; 0/12
+  before the fix in a clean 10be2e1 worktree, including script-level
+  cleanup deleted:true + evidence redaction, heartbeat foreign
+  claimId refusal with poll untouched, and bootstrap validation-id
+  sequences). No assertion weakened. Full POC 195/195, site 20/20,
+  `CI=false npm run build` green after. Round 10 was offline/fake
+  only: no DocumentCore/staging contact after the 429 hard stop;
+  staging seed phase0-007 completion remains unverified (gate 10
+  partial).

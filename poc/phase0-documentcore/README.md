@@ -263,6 +263,53 @@ allowance never propagates to nested records. Regression suite
 `test/review-round9.test.mjs` (14 tests, 0/14 on bc2a21a before the
 fix, script-level upload/heartbeat/validation/cleanup/state
 sequences included; full POC 183/183, site 20/20).
+Round 10 (offline/fake only — no DocumentCore/staging contact this
+round after the 429 hard stop; staging seed phase0-007 completion
+remains unverified, gate item 10 partial): allowlisted-but-unjudged
+carriers are judged or removed per surface — the status trio
+(`status`/`runStatus`/`mappingStatus`) and `mappingRunId`/
+`extractionId` are no longer identity-base carriers; each surface
+re-adds only what it judges (status vocabulary, run/mapping-status
+coherence against the carrying status, `mappingRunId` corroborated
+across surfaces or equal to the mapping id — a sole carrier is
+unbound, corroborated agreement is server-consistent identity, not
+an authority — and `extractionId` bound to the extraction/mapping
+input). Heartbeat `claimId` is compared to the claim (threaded from
+the completion script); a present extraction must positively carry
+org + document + status/resolution (id optional, round-8 shape);
+mapping input singular `extractionId` is compared against the
+plural list/extraction and alone is unbound; provenance
+field/targetPath/source must bind to the target (confidence-only is
+partial identity). Eff stages and attempts share one stage-routing
+judge (strategy/requestedStrategy/provider object+id/fallback/
+workerPool/source/maxAttempts pinned per stage; attempt status is an
+attempt outcome vocabulary; stage status trio is foreign);
+non-empty `fallbackHistory` is unjudgeable routing history (no
+probed entry shape) and BigInt/non-finite/accessor/non-enumerable
+carriers judge invalid in the deep walk, never throw out of receipt
+serialization. `isNotFound` judges VALUES whole-graph with no
+spelling enumeration: any foreign-code token string anywhere
+vetoes absence, carrier-shaped keys must carry absence values,
+containers must be containers, Map/Set entries, array extra
+properties and inherited/non-enumerable/symbol carriers are walked
+(scoped: a legitimate error mentioning a foreign token in
+message/URL, or a carrier-shaped field describing something other
+than the error, fails closed until shape-probed). Legit breaks
+fixed: validation `id` is allowlisted and judged (references
+kind/id bound together), and cleanup `deleted: true` is judged
+under the threaded cleanup-only allowance (never nested); cleanup
+evidence persists/prints only id + `deletedAt` + status, never the
+whole delete response or mapping output. Quarantined marker reason
+must follow reconcile precedence (partner-removed >
+post-submission > legacy > stale sequence); workspace summary must
+be empty and `defaultPipeline` timestamps-only (allowlisted, not
+denylisted), register version timestamps cohere with the entry, and
+reference kinds are vocabulary-judged; prototype pollution
+(Object/Array/Error/Map/Set, enumerable or not) makes judged
+records and `isNotFound` fail closed. Regression suite
+`test/review-round10.test.mjs` (12 tests, 0/12 on 10be2e1 before the
+fix, script-level cleanup/heartbeat/bootstrap sequences included;
+full POC 195/195, site 20/20).
 Operator env defaults that remain (seed, config/generation/sequence,
 state dir, SDK/poll paths) are explicit operator choices bound into
 persisted identity and fail-closed decisions, not agreement by

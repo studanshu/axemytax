@@ -124,7 +124,7 @@ try {
   // nested mapping/extraction/eff/run/references foreign carriers,
   // live status, lease coherence, symbol/inherited carriers.
   const beatErrors = heartbeatErrors(beat, {
-    taskId: claim.taskId, stageId: claim.stageId,
+    taskId: claim.taskId, claimId: claim.claimId, stageId: claim.stageId,
     stageType: claim.stageType, fencingToken: claim.fencingToken,
     claimLeaseExpiresAt: claim.leaseExpiresAt,
     expectedOrgId: authenticatedOrgId, pinned: state.intent.pinned,

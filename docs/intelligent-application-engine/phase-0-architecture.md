@@ -788,6 +788,25 @@ persisted marker/field/slot/conflict/receipt/time coherence, strict
 non-future server timestamps, and BigInt/circular carriers judging
 invalid without throwing (`test/review-round9.test.mjs`, 14 tests,
 0/14 on `bc2a21a`; full POC 183/183, site 20/20, build green).
+Round 10 addressed the re-review of `10be2e1` offline/fake only (no
+DocumentCore/staging contact after the 429 hard stop, staging seed
+`phase0-007` completion still unverified, gate item 10 partial):
+status-trio/`mappingRunId`/`extractionId` carriers judged or removed
+per surface (corroboration/binding, sole carriers unbound),
+heartbeat `claimId` compared, positive extraction identity,
+mapping-input singular and provenance binding, one stage/attempt
+routing judge with pinned interiors, non-empty `fallbackHistory`
+and BigInt carriers invalid without throwing, whole-graph VALUE
+judging in `isNotFound` with no spelling enumeration (Map/Set,
+array extra props, inherited/non-enumerable/symbol carriers;
+foreign-token mentions fail closed scoped), validation `id` and
+cleanup `deleted: true` legit breaks fixed with allowances threaded
+and cleanup evidence minimized to the soft-delete proof, marker
+quarantine precedence, workspace summary/`defaultPipeline`
+allowlists with register timestamp coherence, validation reference
+kind/id binding, and prototype-pollution carriers failing closed
+(`test/review-round10.test.mjs`, 12 tests, 0/12 on `10be2e1`; full
+POC 195/195, site 20/20, build green).
 Limits unchanged: declared type, deterministic mapping, synthetic
 text-layer PDF, interactive worker, polling hook disabled;
 expired-adoption branches script-tested against the fake SDK, not

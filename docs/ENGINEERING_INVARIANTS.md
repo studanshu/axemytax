@@ -315,6 +315,43 @@ marked, until the backend repo exists and proves them.
   hard stop; staging seed phase0-007 completion remains UNVERIFIED
   (gate item 10 partial).
 
+  Round 10: status trio + `mappingRunId`/`extractionId` are judged
+  or removed per surface (never identity-base carriers): status
+  vocabulary per surface, run/mapping-status coherence against the
+  carrying status, `mappingRunId` corroborated across surfaces or
+  equal to the mapping id (sole = unbound; corroborated agreement is
+  server-consistent identity, not an authority), `extractionId`
+  bound to extraction/mapping input; heartbeat `claimId` compared
+  to the claim; present extraction positively carries org +
+  document + status/resolution; mapping-input singular and
+  provenance field/targetPath/source bound to their target
+  (confidence-only partial); stages and attempts share one routing
+  judge pinning strategy/requestedStrategy/provider/fallback/
+  workerPool/source/maxAttempts per stage, attempt status is an
+  attempt-outcome vocabulary, stage status trio foreign; non-empty
+  `fallbackHistory` unjudgeable (no probed shape), BigInt/non-
+  finite/accessor/non-enumerable carriers invalid in the deep walk,
+  never throwing out of receipt serialization; `isNotFound` judges
+  values whole-graph without spelling enumeration (foreign-token
+  string anywhere vetoes, carrier-shaped keys carry absence values,
+  containers are containers, Map/Set/array-extra/inherited/
+  non-enumerable/symbol carriers walked; foreign-token mentions in
+  legitimate message/URL fail closed scoped); validation `id`
+  allowlisted+judged with reference kind/id bound; cleanup
+  `deleted: true` under the threaded cleanup-only allowance, never
+  nested, and cleanup evidence minimized to id/`deletedAt`/status;
+  quarantined marker reason follows reconcile precedence; workspace
+  summary empty + `defaultPipeline` timestamps-only allowlists,
+  register version timestamps coherent, reference kinds judged;
+  prototype pollution (enumerable or not) fails judges and
+  `isNotFound` closed. Verified:
+  `test/review-round10.test.mjs` (12 tests, 0/12 on 10be2e1,
+  script-level cleanup/heartbeat/bootstrap sequences) + full POC
+  195/195, site 20/20, build green. Round 10 was offline/fake only
+  — no DocumentCore/staging contact after the 429 hard stop;
+  staging seed phase0-007 completion remains UNVERIFIED (gate item
+  10 partial).
+
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 
 These bind the separate backend repo when it is built; nothing in this

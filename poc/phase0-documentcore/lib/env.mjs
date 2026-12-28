@@ -7,7 +7,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertStagingEnvironment, boundedInt, carrierKeyErrors, deepCarrierErrors, identityContextErrors, isNonEmptyString, isPlainObject, isValidSeed, PINNED, presentEqual } from "./core.mjs";
+import { assertStagingEnvironment, boundedInt, carrierKeyErrors, deepCarrierErrors, identityContextErrors, isNonEmptyString, isPlainObject, isValidSeed, PINNED, presentEqual, prototypePollutionErrors } from "./core.mjs";
 
 export const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const stateDir = process.env.PHASE0_STATE_DIR ?? path.join(pocDir, ".local");
@@ -114,8 +114,7 @@ async function consumerOrgId(consumer) {
                "orgPolicy", "stage", "stageType", "startedAt",
                "completedAt", "finishedAt", "submittedAt", "claimedAt",
                "expiresAt", "leaseExpiresAt", "archivedAt", "publishedAt",
-               "timestamp", "runStatus", "mappingStatus", "mappingRunId",
-               "extractionId", "document", "documentId", "runId",
+               "timestamp", "document", "documentId", "runId",
                "fullProcessingRunId", "pipelineRunId", "applicationId",
                "partnerId", "slot"],
              kind: ["document-type", "documentType"], stage: null,
@@ -198,100 +197,143 @@ export async function clients({ requireWorker = false } = {}) {
 // round 5: code-only check returned true for 500/403+not_found).
 export const isNotFound = (error) => {
   if (!error || typeof error !== "object") return false;
-  // 404 AND code-compatible (round 5 P2-6), with EVERY present carrier
-  // agreeing (rounds 6-7 P2-5), including nested carriers (round 8
-  // P2-2), judged over the WHOLE error graph (round 9 P2-2: the
-  // container allowlist lagged again — meta/context/extra/
-  // response.meta/cause.meta tenant_mismatch and error_code all read
-  // as plain not-found). The walk is bounded (depth/node caps,
-  // cycle-safe) over every nested object/array; code/type/status
-  // carriers anywhere must agree, symbol/inherited carriers are
-  // unjudgeable, a present null container is conflicting evidence,
-  // and exceeding the bound is unjudgeable evidence, never absence.
-  // Message/stack/name strings are not carriers and are not judged;
-  // a bare string under an error-ish key is a code carrier.
-  const CODE_FIELDS = ["code", "errorCode", "error_code", "errCode"];
-  const STATUS_FIELDS = ["status", "statusCode", "httpStatus",
-    "status_code", "http_status"];
-  const CONTAINERS = ["response", "data", "error", "errors", "cause",
-    "body", "details", "payload", "result", "innerError",
-    "originalError", "sourceError", "meta", "context", "extra", "info"];
+  // Whole-graph VALUE judging, no spelling enumeration (round 10
+  // P2-3): rounds 6-9 enumerated code/status/container spellings and
+  // each round a new spelling (reason/errorType/kind/detail/title/
+  // message, httpStatusCode/responseCode/statusText, Map, array
+  // extra props, inherited non-enumerable/symbol/meta:true) read as
+  // plain absence. Now: every reachable value is judged — any string
+  // anywhere carrying a foreign-code token vetoes absence; any
+  // carrier-shaped key (a key segment naming code/type/reason/kind/
+  // detail/title/status/error/outcome) must carry an absence value
+  // (not_found/Not Found/404); containers must be containers; Map/Set
+  // entries, array extra properties, inherited and non-enumerable
+  // carriers are walked; symbol/accessor/polluted-prototype carriers
+  // are unjudgeable. Bounded depth/nodes; exceeding the bound, a
+  // throwing getter, or no own 404 status carrier is never absence.
+  // Scoped: a legitimate error whose message/URL mentions a foreign
+  // token, or whose carrier-shaped field describes something other
+  // than the error, fails closed (thrown, never treated as absence)
+  // until a probe evidences that shape.
+  if (prototypePollutionErrors("error").length > 0) return false;
+  const FOREIGN = /tenant|mismatch|forbidden|unauthor|permission|denied|conflict|validation|rate.?limit|too.?many|unavailable|bad.?request|unprocessable|internal|another\s+(org|organization)|cross.?org|other.?org|foreign|lease.?lost|stale|expired|archived|already.?exists|duplicate/i;
+  const ALLOWED = new Set(["not_found", "not-found", "notfound",
+    "notfounderror", "not found", "404"]);
+  const CARRIER_SEGMENTS = new Set(["code", "type", "reason", "kind",
+    "detail", "details", "title", "status", "error", "errors", "outcome",
+    "classification"]);
+  const CONTAINER_SEGMENTS = new Set(["meta", "context", "extra", "info",
+    "detail", "details", "data", "body", "payload", "result", "response",
+    "cause", "error", "errors", "headers"]);
+  const segments = (key) => String(key)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const isCarrierKey = (key) => segments(key)
+    .some((segment) => CARRIER_SEGMENTS.has(segment));
+  const isContainerKey = (key) => segments(key)
+    .some((segment) => CONTAINER_SEGMENTS.has(segment));
+  const stringOk = (value, key) => {
+    if (FOREIGN.test(value)) return false;
+    if (key === "message") return true;
+    if (key === "name") return ["Error", "NotFoundError"].includes(value);
+    if (!isCarrierKey(key) && !isContainerKey(key)) return true;
+    const normalized = value.trim().toLowerCase();
+    if (ALLOWED.has(normalized)) return true;
+    if (/not[ _-]?found/.test(normalized)) return true;
+    // Non-code-shaped values (a content type, a URL) under a
+    // carrier-shaped key are not error codes.
+    if (/[/@]/.test(value)) return true;
+    return false;
+  };
   const MAX_DEPTH = 8;
   const MAX_NODES = 128;
-  let statusCarriers = 0;
+  let statusProof = 0;
   let nodes = 0;
   const seen = new Set();
+  const judgeValue = (value, key, depth) => {
+    if (typeof value === "string") return stringOk(value, key);
+    if (typeof value === "number") {
+      if (!isCarrierKey(key)) return true;
+      if (value !== 404) return false;
+      statusProof += 1;
+      return true;
+    }
+    if (value === null || value === undefined
+        || typeof value === "boolean" || typeof value === "bigint"
+        || typeof value === "symbol") {
+      return !isCarrierKey(key) && !isContainerKey(key);
+    }
+    if (typeof value === "function") return true;
+    return walk(value, depth, key);
+  };
   const walk = (node, depth, keyContext = null) => {
     if (depth > MAX_DEPTH) return false;
-    if (!node || typeof node !== "object") return false;
     if (seen.has(node)) return true; // cycle: already judged this node
     seen.add(node);
     nodes += 1;
     if (nodes > MAX_NODES) return false;
-    // Symbol carriers (own or inherited enumerable) are unjudgeable.
-    if (Object.getOwnPropertySymbols(node).length > 0) return false;
-    let proto = Object.getPrototypeOf(node);
-    while (proto && proto !== Object.prototype
-           && proto !== Error.prototype && proto !== Array.prototype) {
-      if (Object.getOwnPropertySymbols(proto).some((sym) =>
-            Object.getOwnPropertyDescriptor(proto, sym)?.enumerable)) {
-        return false;
-      }
-      proto = Object.getPrototypeOf(proto);
-    }
-    if (Array.isArray(node)) {
-      return node.every((item) =>
-        typeof item === "string"
-          ? (!["error", "errors", "data", "body", "details", "payload",
-               "result", "meta", "context", "extra"].includes(keyContext)
-             || ["not_found", "not-found"].includes(item))
-          : walk(item, depth, keyContext));
-    }
-    // Inherited enumerable carriers are not own evidence.
-    for (const key in node) {
-      if (!Object.hasOwn(node, key)
-          && [...CODE_FIELDS, ...STATUS_FIELDS, "type"].includes(key)) {
-        return false;
-      }
-    }
-    for (const key of Object.getOwnPropertyNames(node)) {
-      if (key === "message" || key === "stack" || key === "name") continue;
-      const value = node[key];
-      if (CODE_FIELDS.includes(key)) {
-        if (value !== "not_found") return false;
-        continue;
-      }
-      if (key === "type") {
-        if (!["not_found", "not-found", "NotFoundError"].includes(value)) {
+    if (node instanceof Map || node instanceof Set) {
+      for (const entry of node.entries()) {
+        const [entryKey, entryValue] = node instanceof Map
+          ? entry : [null, entry[1]];
+        if (typeof entryKey === "string"
+            && (FOREIGN.test(entryKey)
+                || (isCarrierKey(entryKey)
+                    && !judgeValue(entryValue, entryKey, depth + 1)))) {
           return false;
         }
-        continue;
+        if (typeof entryKey === "string" && isCarrierKey(entryKey)) continue;
+        if (!judgeValue(entryValue, keyContext ?? "meta", depth + 1)) {
+          return false;
+        }
+        if (entryKey && typeof entryKey === "object"
+            && !walk(entryKey, depth + 1, keyContext)) return false;
       }
-      if (STATUS_FIELDS.includes(key)) {
-        if (value !== 404) return false;
-        statusCarriers += 1;
-        continue;
+      return true;
+    }
+    const proto = Object.getPrototypeOf(node);
+    const plainOrError = proto === Object.prototype || proto === null
+      || proto === Array.prototype || node instanceof Error;
+    if (!plainOrError && !Array.isArray(node)
+        && Object.getOwnPropertyNames(node).length === 0
+        && !(node instanceof Date) && !(node instanceof RegExp)) {
+      return false; // exotic container with invisible carriers
+    }
+    // Inherited carriers: any non-standard data/accessor/symbol
+    // carrier on a custom prototype is unjudgeable evidence, however
+    // it is enumerated. Methods and the class name are not carriers.
+    let ancestor = proto;
+    while (ancestor && ancestor !== Object.prototype
+           && ancestor !== Error.prototype
+           && ancestor !== Array.prototype) {
+      if (Object.getOwnPropertySymbols(ancestor).length > 0) return false;
+      for (const key of Object.getOwnPropertyNames(ancestor)) {
+        if (key === "constructor") continue;
+        const descriptor = Object.getOwnPropertyDescriptor(ancestor, key);
+        if (!descriptor) continue;
+        if (descriptor.get || descriptor.set) return false;
+        if (typeof descriptor.value === "function") continue;
+        if (key === "name" && stringOk(descriptor.value, "name")) continue;
+        return false;
       }
-      if (typeof value === "string") {
-        if (["error", "errors", "data", "body", "details", "payload",
-             "result", "meta", "context", "extra"].includes(key)
-            && !["not_found", "not-found"].includes(value)) return false;
-        continue;
+      ancestor = Object.getPrototypeOf(ancestor);
+    }
+    if (Object.getOwnPropertySymbols(node).length > 0) return false;
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (key === "stack") continue;
+      if (Array.isArray(node) && key === "length") continue;
+      const descriptor = Object.getOwnPropertyDescriptor(node, key);
+      if (!descriptor || descriptor.get || descriptor.set) return false;
+      const value = descriptor.value;
+      const isIndex = Array.isArray(node) && /^\d+$/.test(key);
+      if (!judgeValue(value, isIndex ? keyContext : key, depth + 1)) {
+        return false;
       }
-      if (value === null || value === undefined) {
-        if (CONTAINERS.includes(key)) return false;
-        continue;
-      }
-      if (typeof value === "object") {
-        if (!walk(value, depth + 1, key)) return false;
-      }
-      // Numbers/booleans/bigints under non-carrier keys are not
-      // identity carriers; carrier keys were judged above.
     }
     return true;
   };
   try {
-    return walk(error, 0) && statusCarriers > 0;
+    return walk(error, 0) && statusProof > 0;
   } catch {
     return false; // throwing getter etc: unjudgeable, never absence
   }
