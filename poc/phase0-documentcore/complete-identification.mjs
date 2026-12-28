@@ -28,7 +28,7 @@ import { chmodSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  acquireLock, isNonEmptyString, pocStateErrors, readStateFile, stateLockPath,
+  acquireLock, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, stateLockPath,
   validateIdentification, verifyClaimBinding, verifyCompletionFencing, verifyServerPacketBinding,
 } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
@@ -60,7 +60,11 @@ if (!isNonEmptyString(state.receipts?.documentId) || !isNonEmptyString(state.rec
 }
 // requireWorker: completion is refused unless the worker credential is
 // present and its organization is verified by a server read under it.
-const { authenticatedOrgId, agent } = await clients({ requireWorker: true });
+const { authenticatedOrgId, agent, baseUrl } = await clients({ requireWorker: true });
+if (!presentEqual(state.intent.baseUrl, baseUrl)) {
+  console.error("phase0: persisted intent baseUrl does not match the authenticated environment; NOT completing");
+  process.exit(1);
+}
 const binding = verifyClaimBinding(state, claim, { authenticatedOrgId });
 if (!binding.valid) {
   console.error(JSON.stringify({ taskId: claim.taskId, bindingErrors: binding.errors }, null, 2));
@@ -110,7 +114,18 @@ try {
     remainingLeaseMs,
     { timeoutMs: REQUEST_TIMEOUT_MS },
   );
+  // Heartbeat response identity beyond taskId (round 4): status present,
+  // and a leaseExpiresAt carrier, when present, parseable, in the
+  // future, and not materially shorter than the claim lease it extends.
   if (beat?.taskId !== claim.taskId) throw new Error(`heartbeat returned task ${beat?.taskId ?? null}`);
+  if (!isNonEmptyString(beat?.status)) throw new Error("heartbeat returned no status");
+  if (beat.leaseExpiresAt !== undefined && beat.leaseExpiresAt !== null) {
+    const beatLease = Date.parse(beat.leaseExpiresAt);
+    if (!Number.isFinite(beatLease) || beatLease <= Date.now()
+        || beatLease < Date.parse(claim.leaseExpiresAt) - 120_000) {
+      throw new Error(`heartbeat leaseExpiresAt ${beat.leaseExpiresAt} does not extend the claim lease`);
+    }
+  }
 } catch (error) {
   console.error(`phase0: fencing heartbeat rejected (${error.message}); token stale/rotated, NOT completing`);
   process.exit(1);

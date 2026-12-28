@@ -29,7 +29,11 @@ if (stateErrors.length) {
   console.error("phase0: persisted state corrupt/incomplete; refusing cleanup mutations");
   process.exit(2);
 }
-const { config, consumer, authenticatedOrgId } = await clients();
+const { config, consumer, authenticatedOrgId, baseUrl } = await clients();
+if (!presentEqual(state.intent.baseUrl, baseUrl)) {
+  console.error("phase0: persisted intent baseUrl does not match the authenticated environment; refusing cleanup");
+  process.exit(11);
+}
 if (!presentEqual(state.intent.orgId, authenticatedOrgId)) {
   console.error("phase0: authenticated org does not match persisted intent org; refusing cleanup");
   process.exit(11);
@@ -44,7 +48,9 @@ if (isNonEmptyString(state.receipts?.documentId)) {
     // Positive identity required: a delete response without the
     // document id and a deletedAt stamp (e.g. document already absent)
     // is not proof of soft-deletion.
-    if (!presentEqual(deleted?.id, state.receipts.documentId) || !isNonEmptyString(deleted?.deletedAt)) {
+    if (!presentEqual(deleted?.id, state.receipts.documentId)
+        || typeof deleted?.deletedAt !== "string" || !Number.isFinite(Date.parse(deleted.deletedAt))
+        || (deleted?.orgId !== undefined && deleted?.orgId !== null && !presentEqual(deleted.orgId, authenticatedOrgId))) {
       report.document = { id: state.receipts.documentId, error: "delete response missing id/deletedAt identity; soft-delete unproven", semantics: "soft-delete attempted" };
       report.leftovers.push(`document ${state.receipts.documentId} may remain`);
     } else {
@@ -64,15 +70,19 @@ if (isNonEmptyString(state.receipts?.documentId)) {
   report.document = { id: null, error: "no documentId receipt; outcome-unknown upload may exist server-side — reconcile by externalRef before cleanup", semantics: "soft-delete not attempted" };
   report.leftovers.push("document identity unknown (no receipt); may remain server-side");
 }
-// Archive policy before the mapping profile it references, at the
-// version the persisted intent pinned — validated present above, never
-// defaulted to v1.
-const configVersion = state.intent.pinned.processingPolicyVersion;
-for (const [kind, id] of [["processingPolicies", CONFIG_IDS.processingPolicyId], ["mappingProfiles", CONFIG_IDS.mappingProfileId]]) {
+// Archive policy before the mapping profile it references, EACH at its
+// own pinned version — validated present above, never defaulted, and
+// never one pin reused for both (round 4 P1-1: mapping v2 / policy v1
+// archived mapping@1 and left the pinned mapping@2 published, exit 0).
+for (const [kind, id, configVersion] of [
+  ["processingPolicies", CONFIG_IDS.processingPolicyId, state.intent.pinned.processingPolicyVersion],
+  ["mappingProfiles", CONFIG_IDS.mappingProfileId, state.intent.pinned.mappingProfileVersion],
+]) {
   try {
     lock.assertOwned();
     const archived = await config[kind].archive(id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
     if (!presentEqual(archived?.id, id) || !presentEqual(archived?.version, configVersion)
+        || !presentEqual(archived?.orgId, authenticatedOrgId)
         || archived?.status !== "archived") {
       report.config.push({ id, version: configVersion, error: `archive response identity/status unproven (${archived?.id ?? null}@${archived?.version ?? null} status ${archived?.status ?? null})` });
       report.leftovers.push(`config ${id}@${configVersion} may remain published`);

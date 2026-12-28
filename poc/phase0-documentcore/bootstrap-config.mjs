@@ -67,18 +67,24 @@ async function ensure(kind, definition, validateKind) {
     // identical draft: fall through to publish
   } else {
     const validation = await config.validate({ kind: validateKind, record: definition }, { timeoutMs: REQUEST_TIMEOUT_MS });
-    if (!validation.valid) throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation.errors)}`);
+    if (validation?.valid !== true || !Array.isArray(validation?.errors)) {
+      throw new Error(`validation failed for ${definition.id}: ${JSON.stringify(validation?.errors ?? validation ?? null)}`);
+    }
     lock.assertOwned();
     const created = await resource.create(definition, { timeoutMs: REQUEST_TIMEOUT_MS });
-    if (!presentEqual(created?.id, definition.id) || !presentEqual(created?.version, configVersion)) {
-      throw new Error(`${definition.id}: create returned id/version ${created?.id ?? null}@${created?.version ?? null}, not ${definition.id}@${configVersion}. Nothing published; resolve manually.`);
+    // Created record identity incl. org stamp + draft status (round 4:
+    // org was unchecked while claims said identity was verified).
+    if (!presentEqual(created?.id, definition.id) || !presentEqual(created?.version, configVersion)
+        || !presentEqual(created?.orgId, authenticatedOrgId) || created?.status !== "draft") {
+      throw new Error(`${definition.id}: create returned ${created?.id ?? null}@${created?.version ?? null} org ${created?.orgId ?? null} status ${created?.status ?? null}, not ${definition.id}@${configVersion} in the authenticated org as draft. Nothing published; resolve manually.`);
     }
   }
   lock.assertOwned();
   const published = await resource.publish(definition.id, configVersion, { timeoutMs: REQUEST_TIMEOUT_MS });
   if (!presentEqual(published?.id, definition.id) || !presentEqual(published?.version, configVersion)
+      || !presentEqual(published?.orgId, authenticatedOrgId)
       || published?.status !== "published") {
-    throw new Error(`${definition.id}@${configVersion} publish returned ${published?.id ?? null}@${published?.version ?? null} status ${published?.status ?? null}`);
+    throw new Error(`${definition.id}@${configVersion} publish returned ${published?.id ?? null}@${published?.version ?? null} org ${published?.orgId ?? null} status ${published?.status ?? null}`);
   }
   return { id: definition.id, version: configVersion, status: "published", action: existing ? "published-identical-draft" : "created-and-published" };
 }

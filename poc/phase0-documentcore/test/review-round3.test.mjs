@@ -156,13 +156,19 @@ test("R3-3 env guard: absent org fails; explicit orgIdPending is the only org-le
   assert.equal(assertStagingEnvironment({ baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0", orgId: ORG }).ok, true);
 });
 test("R3-3 persisted state shape: absent externalRef/orgId/keys/pinned are named errors", () => {
+  const goodApp = sampleApplication("s", 1);
   const good = {
     intent: { seed: "s", orgId: ORG, contentSha256: "abc", pinned: { ...PINNED },
-              externalRef: { type: "t", id: "x" }, keys: { upload: "k1", start: "k2" },
-              binding: { applicationId: "a", partnerId: "p", slot: "partner-pan", generation: 1, sequence: 1,
-                         mappingProfileVersion: 1, baseRevisions: { panNumber: 0 } },
+              baseUrl: STAGING_BASE_URL, sdkVersion: "0.18.0",
+              externalRef: { type: "axemytax-phase0-application",
+                             id: `${goodApp.applicationId}:${goodApp.partners[0].partnerId}:partner-pan:g1:s1` },
+              keys: { upload: "k1", start: "k2" },
+              binding: { applicationId: goodApp.applicationId, partnerId: goodApp.partners[0].partnerId,
+                         slot: "partner-pan", generation: 1, sequence: 1,
+                         mappingProfileVersion: 1,
+                         baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
               writtenAt: new Date().toISOString() },
-    application: sampleApplication(), receipts: {}, appliedMarker: null,
+    application: goodApp, receipts: {}, appliedMarker: null,
   };
   assert.deepEqual(pocStateErrors(good), []);
   for (const mutate of [
@@ -194,22 +200,22 @@ test("R3-4 reconcile: NaN/string/absent corrupt state rejected fail-closed", () 
     (app) => { app.conflicts = [null]; },
   ];
   for (const mutate of cases) {
-    const app = sampleApplication(); mutate(app);
+    const app = sampleApplication("phase0-001", 1); mutate(app);
     assert.throws(() => reconcile(app, binding(app), output), TypeError);
   }
   // Binding identity absent never defaults.
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const noDoc = binding(app); delete noDoc.documentId;
   assert.throws(() => reconcile(app, noDoc, output), TypeError);
   const noVersion = binding(app); delete noVersion.mappingProfileVersion;
   assert.throws(() => reconcile(app, noVersion, output), TypeError);
   // Duplicate runId in ANOTHER application's registry quarantines.
-  const other = sampleApplication(); other.appliedRuns = ["run-1"];
+  const other = sampleApplication("phase0-001", 1); other.appliedRuns = ["run-1"];
   const wrongApp = reconcile(other, binding(other, { applicationId: "some-other-app" }), output);
   assert.equal(wrongApp.outcome, "quarantined");
   assert.equal(wrongApp.reason, "application-mismatch");
   // Manual field with absent/invalid value conflicts, never "confirms".
-  const manualNull = sampleApplication();
+  const manualNull = sampleApplication("phase0-001", 1);
   manualNull.partners[0].fields.name = { value: null, source: "manual", revision: 3, provenance: null, tombstone: false };
   const result = reconcile(manualNull, binding(manualNull), output);
   assert.ok(result.conflictsAdded.some((c) => c.field === "name" && c.kind === "manual-preserved"));
@@ -238,7 +244,7 @@ test("R3 audit mapping extraction: nested null never resurrects flat; disagreeme
   // Nested-only null stays unresolved (skipped, never populated).
   const values = partnerValuesFromMapping({ partner: { panNumber: null } });
   assert.equal(values.panNumber, null);
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   assert.throws(() => reconcile(app, binding(app),
     { partner: { panNumber: null, name: "SYNTHETIC TEST PARTNER" }, "partner.panNumber": "AAAPZ1234C" }), TypeError);
   assert.equal(app.partners[0].fields.panNumber.value, null); // unchanged, not resurrected
@@ -249,7 +255,8 @@ test("R3 audit decisions: empty marker / unknown status / both-absent starter id
   assert.equal(decideResume(started, "some-new-status").action, "stop-unknown-status");
   assert.equal(decideResume(started, null).action, "stop-unknown-status");
   assert.equal(decideResume(started, undefined).action, "stop-unknown-status");
-  const request = { seed: "s", generation: 1, sequence: 1, pinned: { ...PINNED }, contentSha256: "abc" };
+  const request = { seed: "s", generation: 1, sequence: 1, pinned: { ...PINNED }, contentSha256: "abc",
+                    orgId: ORG, applicationId: "a", partnerId: "p", slot: "partner-pan" };
   assert.equal(decideStarter({ intent: {}, receipts: {} }, request).action, "existing-intent-unresolved");
   assert.throws(() => decideStarter(null, { seed: "s" }), TypeError);
 });

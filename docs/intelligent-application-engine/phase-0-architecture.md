@@ -339,6 +339,10 @@ generation, sequence, baseRevisions-per-field)`. Rules (all POC-tested):
   normalization is a no-op confirmation.
 - Explicitly cleared (tombstone) → never restored by extraction.
 - Null/missing/empty extracted value → skipped; never clears anything.
+  A complete result whose mapping output leaves a profile-required
+  field (`panNumber`, `name`) absent/unresolved — including an empty
+  mapping output — is surfaced for manual reconciliation, never
+  applied with an applied-marker over nothing (round 4).
 - Duplicate delivery (runId in applied-run registry) → no-op, including
   after a manual edit that followed the first application.
 - Generation mismatch (including A→B→A partner replacement), removed
@@ -644,6 +648,41 @@ interactive-agent worker (unattended operation unproven), local state
 file, polling hook disabled (one-off manual polling only),
 outcome-unknown/expired branches script-tested against the fake SDK,
 not against staging.
+
+### Rerun after review round 4 (2026-12-28, staging)
+
+Independent re-review of round 3 (NOT READY narrowly: cleanup archived
+both configs at the policy pin; resume replay acceptance judged only
+runId; status/result envelope identity unbound; plus P2s) was fixed as
+a class (`test/review-round4.test.mjs`, 17 tests; suite fails on the
+previous head). Read-only staging shape probe first: status/result
+envelopes carry `fullProcessingRunId`/`pipelineRunId`/`documentId`/
+`effectiveProcessing` and no envelope `orgId` (org in
+`mappingResult.orgId`); `effectiveProcessing` carries no
+`documentTypeVersion` — those absences are scoped and present-judged,
+required carriers are present-and-equal. Staging re-run, seed
+`phase0-005`, config **v5**: bootstrap created+published both configs
+(created/published org identity verified against the real responses),
+use-case count 0. Starter upload deduplicated
+(`doc_670e4104979c4e1abe0ab913ebacfd1d`); `fullProcessing.start`
+returned 429 idempotency-in-flight (outcome-unknown), resume replayed
+the same key and the shared acceptance identity verified the replayed
+acceptance live (run `run_d844ed015c724008846da1310dd47dbd`) →
+`awaiting-agent` (exit 3), task
+`task_a8e060a13c027021360fa5d80d9198e6` claimed, identification
+authored only from packet OCR, validate-only → complete succeeded
+(`sr_3819e43797b3696e429b3d97ad4fad46`). Resume → `complete`,
+envelope identity verified, reconciled (populated /
+manual-preserved-conflict / confirmed-preserved-conflict /
+preserved-cleared; duplicate `duplicate`), third resume
+already-applied. Cleanup: document soft-deleted (real delete response
+carries only `id` + `deletedAt`), config v5 archived each at its own
+pin, worker queue empty. Limits unchanged: declared type
+(classification skipped), deterministic mapping, synthetic
+format-valid text-layer PDF, interactive-agent worker (unattended
+operation unproven), local state file, polling hook disabled (one-off
+manual polling only); expired-adoption branches script-tested against
+the fake SDK, not staging (same-key replay now also live-exercised).
 
 Unexercised: Firestore state/transactions, browser-close resume,
 Cloud Tasks/sweep, Firebase auth/membership/invitations, scanned-image

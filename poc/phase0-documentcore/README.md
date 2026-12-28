@@ -123,12 +123,32 @@ contenders, a holder paused past the stale horizon mid-mutation. A
 crashed holder therefore blocks resume until the silence horizon; that
 is the protocol, not a leak.
 
-Absence-as-agreement rule (round 3): identity is only ever established
-by a value present on both sides and equal. Absent externalRef/orgId/
-pins/tokens/lease/receipts, corrupt persisted state (NaN/string/absent
-numbers or shapes), a present-but-corrupt state file, bootstrap
-preflight 404s, and cleanup not-founds all fail closed with named
-errors — never default, never agree, never report success.
+Absence-as-agreement rule (rounds 3–4): identity is only ever
+established by a value present on both sides and equal. Absent
+externalRef/orgId/pins/tokens/lease/receipts, corrupt persisted state
+(NaN/string/absent numbers or shapes), a present-but-corrupt state
+file, bootstrap preflight 404s, and cleanup not-founds all fail closed
+with named errors — never default, never agree, never report success.
+Every acceptance/envelope/cleanup identity is judged the same way
+(round 4): one shared start-acceptance check (starter + same-key
+replay: runId/status/documentId/effectiveProcessing pins
+present-and-equal), status/result envelopes bound to the persisted
+run/document/pins (result also mappingResult org + pinned profile,
+required mapping fields resolved — an empty mapping never applies),
+cleanup archives each config at its own pin, bootstrap
+created/published/archived records carry org identity, and the
+starter decision is org-bound (authenticated org read back before any
+already-started/applied report). Fields the real server does not carry
+are scoped facts, present-judged if they ever appear (staging shape
+probe 2026-12-28): no envelope-level `orgId` (org lives in
+`mappingResult.orgId`), no `documentTypeVersion` in
+`effectiveProcessing` (adoption compares it via `typeResolution`), no
+`orgId` on the delete response (`id` + parseable `deletedAt` judged).
+Operator env defaults that remain (seed, config/generation/sequence,
+state dir, SDK/poll paths) are explicit operator choices bound into
+persisted identity and fail-closed decisions, not agreement by
+absence; API-level defaults (`pinnedFor`/`configDefinitions`/
+`sampleApplication`) were removed.
 
 ## Crash points and resume behavior
 

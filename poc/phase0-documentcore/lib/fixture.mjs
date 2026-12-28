@@ -7,8 +7,11 @@
 // Duplicate delivery of the same runId must then be a no-op.
 const field = (value, source, revision, extra = {}) => ({ value, source, revision, provenance: null, tombstone: false, ...extra });
 
-export function sampleApplication(seed = "phase0-001", generation = 1) {
-  if (typeof seed !== "string" || seed.trim() === "") throw new TypeError("sampleApplication: seed must be a non-empty string");
+export function sampleApplication(seed, generation) {
+  // No absence defaults (round 4): seed/generation are logical identity.
+  if (typeof seed !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(seed) || seed.includes("..")) {
+    throw new TypeError("sampleApplication: seed must be a path-safe non-empty seed");
+  }
   if (!Number.isInteger(generation) || generation < 1) throw new TypeError("sampleApplication: generation must be a positive integer");
   return {
     applicationId: `axemytax-phase0-app-${seed}`,

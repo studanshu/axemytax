@@ -18,7 +18,7 @@ const binding = (app, extra = {}) => ({
 });
 
 test("reconcile: empty populated, manual+confirmed preserved with conflicts, cleared not restored", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const { application, outcome, changes, conflictsAdded } = reconcile(app, binding(app), output);
   assert.equal(outcome, "applied");
   const fields = application.partners[0].fields;
@@ -34,7 +34,7 @@ test("reconcile: empty populated, manual+confirmed preserved with conflicts, cle
 });
 
 test("reconcile: duplicate delivery idempotent, conflicts deduped", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const first = reconcile(app, binding(app), output);
   const second = reconcile(first.application, binding(app), output);
   assert.equal(second.outcome, "duplicate");
@@ -42,7 +42,7 @@ test("reconcile: duplicate delivery idempotent, conflicts deduped", () => {
 });
 
 test("reconcile: extracted-then-manual-edit, duplicate + new run both preserve manual", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   app.partners[0].fields.name = { value: null, source: "empty", revision: 0, provenance: null, tombstone: false };
   const first = reconcile(app, binding(app), output);
   first.application.partners[0].fields.name = { value: "Edited By Hand", source: "manual", revision: 9, provenance: null, tombstone: false };
@@ -53,20 +53,20 @@ test("reconcile: extracted-then-manual-edit, duplicate + new run both preserve m
 });
 
 test("reconcile: partner removed and A->B->A generation fencing quarantine", () => {
-  const removed = sampleApplication(); removed.partners[0].removed = true;
+  const removed = sampleApplication("phase0-001", 1); removed.partners[0].removed = true;
   assert.equal(reconcile(removed, binding(removed), output).outcome, "quarantined");
   // Partner replaced (generation 2), then a stale generation-1 result arrives,
   // then partner restored at generation 3: stale binding never applies.
-  const app = sampleApplication(); app.partners[0].generation = 3;
+  const app = sampleApplication("phase0-001", 1); app.partners[0].generation = 3;
   const stale = reconcile(app, binding(app, { generation: 1 }), output);
   assert.equal(stale.outcome, "quarantined"); assert.equal(stale.reason, "generation-mismatch");
   assert.equal(stale.application.partners[0].fields.panNumber.value, null);
 });
 
 test("reconcile: post-submission quarantine; null/missing never clears", () => {
-  const submitted = sampleApplication(); submitted.status = "submitted";
+  const submitted = sampleApplication("phase0-001", 1); submitted.status = "submitted";
   assert.equal(reconcile(submitted, binding(submitted), output).reason, "post-submission");
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   app.partners[0].fields.panNumber = { value: "AAAPZ1234C", source: "extracted", revision: 1, provenance: null, tombstone: false };
   const result = reconcile(app, binding(app), { partner: { panNumber: null, name: "" } });
   assert.equal(result.application.partners[0].fields.panNumber.value, "AAAPZ1234C");

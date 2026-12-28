@@ -10,7 +10,7 @@
 // manual poll loop (interactive agent as external AI worker; unattended
 // production agent operation undecided/unproven). awaiting-manual-review
 // -> stop and surface.
-import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, isNonEmptyString, isPlainObject, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath } from "./lib/core.mjs";
+import { atomicWriteJson, acquireLock, boundedInt, CONFIG_IDS, decideResume, isNonEmptyString, pocStateErrors, presentEqual, readStateFile, reconcile, selectExpiredStartRun, selectExternalRefMatch, stateLockPath, verifyRunEnvelope, verifyStartAcceptance } from "./lib/core.mjs";
 import { clients, REQUEST_TIMEOUT_MS, stateDir, stateFile } from "./lib/env.mjs";
 
 const MAX_ITERATIONS = boundedInt(process.env.PHASE0_MAX_POLLS, { fallback: 30, min: 1, max: 200, name: "PHASE0_MAX_POLLS" });
@@ -35,7 +35,11 @@ try {
     console.error(JSON.stringify({ outcome: "corrupt-state", stateErrors }, null, 2));
     throw new Exit(11);
   }
-  const { consumer, authenticatedOrgId } = await clients();
+  const { consumer, authenticatedOrgId, baseUrl } = await clients();
+  if (!presentEqual(state.intent.baseUrl, baseUrl)) {
+    console.error("phase0: persisted intent baseUrl does not match the authenticated environment; failing closed");
+    throw new Exit(11);
+  }
   if (!presentEqual(state.intent.orgId, authenticatedOrgId)) {
     console.error("phase0: authenticated org does not match persisted intent org (or intent org absent); failing closed");
     throw new Exit(11);
@@ -52,7 +56,7 @@ try {
       if (scanned > MAX_SCAN) { console.error("phase0: externalRef recovery scan bound reached; stop for manual reconciliation"); throw new Exit(5); }
       if (presentEqual(doc.externalRef?.type, state.intent.externalRef.type)
           && presentEqual(doc.externalRef?.id, state.intent.externalRef.id)
-          && isNonEmptyString(doc.id) && !doc.deletedAt) {
+          && isNonEmptyString(doc.id) && (doc.deletedAt === undefined || doc.deletedAt === null)) {
         found.push(doc);
         if (found.length > 1) break; // ambiguity established; stop scanning
       }
@@ -66,8 +70,15 @@ try {
     if (state.receipts?.runId && !state.appliedMarker) {
       try {
         const envelope = await consumer.fullProcessing.status(state.receipts.runId, { timeoutMs: 30_000 });
-        if (!isNonEmptyString(envelope?.status)) {
-          console.error("phase0: status envelope carries no status; stop for manual reconciliation");
+        // Envelope identity bound to the persisted run/document/pins
+        // (round 4 P1-3): another run's status must never drive this
+        // state machine. Exit is not a retryable poll error.
+        const envelopeCheck = verifyRunEnvelope(envelope, {
+          runId: state.receipts.runId, documentId: state.receipts.documentId,
+          pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
+        });
+        if (!envelopeCheck.valid) {
+          console.error(JSON.stringify({ outcome: "status-envelope-identity-unproven", errors: envelopeCheck.errors }));
           throw new Exit(11);
         }
         status = envelope.status;
@@ -75,6 +86,7 @@ try {
         lock.assertOwned();
         atomicWriteJson(stateFile, state);
       } catch (error) {
+        if (error instanceof Exit) throw error;
         const rawRetryAfter = error?.retryAfterMs ?? (error?.headers?.["retry-after"] ? Number(error.headers["retry-after"]) * 1000 : 0);
         // NaN Retry-After must not become a zero-delay busy loop.
         const retryAfterMs = Number.isFinite(rawRetryAfter) && rawRetryAfter > 0 ? rawRetryAfter : 0;
@@ -128,14 +140,19 @@ try {
         mappingProfileVersion: pinned.mappingProfileVersion, processingPolicyId: CONFIG_IDS.processingPolicyId,
         processingPolicyVersion: pinned.processingPolicyVersion,
       }, { idempotencyKey: state.intent.keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
-      const replayedRunId = started?.fullProcessingRunId ?? started?.pipelineRunId;
-      if (!isNonEmptyString(replayedRunId)
-          || (started.fullProcessingRunId !== undefined && started.pipelineRunId !== undefined
-              && started.fullProcessingRunId !== started.pipelineRunId)) {
-        console.error("phase0: start replay acceptance missing/conflicting runId; stop for manual reconciliation (never a fresh key)");
+      // Same acceptance identity as the starter (round 4 P1-2): replay
+      // previously judged only runId, so absent status + all-wrong pins
+      // persisted as started.
+      const acceptance = verifyStartAcceptance(started, {
+        documentId: state.receipts.documentId, pinned, expectedOrgId: authenticatedOrgId,
+      });
+      if (!acceptance.valid) {
+        console.error(JSON.stringify({ outcome: "start-replay-acceptance-identity-unproven", errors: acceptance.errors, note: "stop for manual reconciliation (never a fresh key)" }));
         throw new Exit(5);
       }
-      state.receipts.runId = replayedRunId;
+      state.receipts.runId = acceptance.runId;
+      state.receipts.startStatus = started.status;
+      state.receipts.effectiveProcessing = started.effectiveProcessing;
       state.receipts.startReplayed = true;
       lock.assertOwned();
       atomicWriteJson(stateFile, state);
@@ -162,10 +179,18 @@ try {
         if (!isNonEmptyString(candidateId)) { runs.push(run); continue; }
         try {
           const envelope = await consumer.fullProcessing.status(candidateId, { timeoutMs: REQUEST_TIMEOUT_MS });
+          // The envelope must positively be THIS candidate run on THIS
+          // document with the persisted pins; a mismatched envelope is
+          // unidentifiable, never merged as adoption evidence.
+          const envelopeCheck = verifyRunEnvelope(envelope, {
+            runId: candidateId, documentId: state.receipts.documentId,
+            pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "status",
+          });
+          if (!envelopeCheck.valid) { runs.push(run); continue; }
           runs.push({ ...run,
-            fullProcessingRunId: envelope?.fullProcessingRunId,
-            pipelineRunId: envelope?.pipelineRunId,
-            effectiveProcessing: envelope?.effectiveProcessing });
+            fullProcessingRunId: envelope.fullProcessingRunId,
+            pipelineRunId: envelope.pipelineRunId,
+            effectiveProcessing: envelope.effectiveProcessing });
         } catch { runs.push(run); }
       }
       // Positive identity only, two-sided: every pin present on both
@@ -203,18 +228,24 @@ try {
     if (decision.action === "stop-terminal") { console.error(`phase0: run terminal (${status}); no retry under a fresh key`); throw new Exit(7); }
     if (decision.action === "fetch-result-reconcile") {
       const result = await consumer.fullProcessing.result(state.receipts.runId, { timeoutMs: 30_000 });
-      if (!isPlainObject(result) || result.status !== "complete") {
-        console.error(`phase0: result envelope status ${JSON.stringify(result?.status ?? null)} is not "complete"; surfacing, never reconciling an absent/non-complete result`);
+      // Result identity bound to run/document/org/pinned profile, and
+      // required mapping fields resolved (round 4 P1-3): another run's
+      // result, or an empty mapping, never applies a marker.
+      const resultCheck = verifyRunEnvelope(result, {
+        runId: state.receipts.runId, documentId: state.receipts.documentId,
+        pinned: state.intent.pinned, expectedOrgId: authenticatedOrgId, kind: "result",
+      });
+      if (!resultCheck.valid) {
+        console.error(JSON.stringify({ outcome: "result-envelope-identity-unproven", errors: resultCheck.errors, note: "surfacing, never reconciling an unproven result" }));
         throw new Exit(8);
       }
-      const mappingOutput = result.mappingResult?.output ?? null;
-      if (!mappingOutput) { console.error("phase0: complete but no mappingResult.output; surfacing envelope keys:", Object.keys(result)); throw new Exit(8); }
+      const mappingOutput = result.mappingResult.output;
       const binding = { ...state.intent.binding, documentId: state.receipts.documentId, runId: state.receipts.runId };
       const first = reconcile(state.application, binding, mappingOutput);
       const duplicate = reconcile(first.application, binding, mappingOutput);
       state.application = first.application;
       state.appliedMarker = { runId: state.receipts.runId, at: new Date().toISOString(), outcome: first.outcome, duplicateOutcome: duplicate.outcome };
-      state.receipts.mappingResultId = result.mappingResult?.id ?? null;
+      state.receipts.mappingResultId = result.mappingResult.id;
       state.receipts.finalStatus = result.status;
       lock.assertOwned();
       atomicWriteJson(stateFile, state);

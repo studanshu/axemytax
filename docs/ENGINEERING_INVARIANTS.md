@@ -147,7 +147,26 @@ marked, until the backend repo exists and proves them.
   skew, paused holders unproven). Verified:
   `test/review-round3.test.mjs` (unit + script-level sequences; rotated-
   token sequence reproduced on previous head, poll invoked there,
-  rejected after) + staging rerun.
+  rejected after) + staging rerun. Round 4 extends the same class to
+  every acceptance/envelope/cleanup identity: one shared
+  start-acceptance check (starter + replay), status/result envelopes
+  bound to run/document/pins (result: mappingResult org/profile +
+  required fields resolved, empty mapping never applies), cleanup
+  archives each config at its own pin, bootstrap created/published/
+  archived org identity, org-bound starter decision,
+  `tenant_mismatch`+404 never not-found, persisted-state shape
+  (receipts required, binding/application/externalRef agreement),
+  `__proto__` slot fencing persists, adoption status whitelist.
+  Fields the real server does not carry (envelope `orgId`,
+  `effectiveProcessing.documentTypeVersion`, delete-response `orgId`
+  — staging shape probe 2026-12-28) are scoped facts, present-judged
+  if they appear, never claimed as verified. Enforced:
+  `lib/core.mjs:verifyStartAcceptance/verifyRunEnvelope/
+  effectiveProcessingErrors/decideStarter/pocStateErrors`, all
+  scripts. Verified: `test/review-round4.test.mjs` (17 tests, suite
+  fails on previous head) + staging rerun seed phase0-005/config v5
+  (same-key replay acceptance live-exercised after a 429
+  idempotency-in-flight outcome-unknown).
 
 ## Future backend (UNVERIFIED — design targets, not guarantees)
 

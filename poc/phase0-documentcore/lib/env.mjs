@@ -7,12 +7,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertStagingEnvironment, boundedInt, isNonEmptyString, isPlainObject, presentEqual } from "./core.mjs";
+import { assertStagingEnvironment, boundedInt, isNonEmptyString, isPlainObject, isValidSeed, presentEqual } from "./core.mjs";
 
 export const pocDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const stateDir = process.env.PHASE0_STATE_DIR ?? path.join(pocDir, ".local");
 export const stateFile = path.join(stateDir, "state.json");
 export const seed = process.env.PHASE0_FIXTURE_SEED ?? "phase0-001";
+if (!isValidSeed(seed)) throw new Error("PHASE0_FIXTURE_SEED must be a path-safe seed (it is embedded in ids and archive filenames)");
 // Logical-operation identity for a fresh starter run. Intentional new
 // processing = new sequence (and/or partner generation); a retry of the
 // same logical operation reuses the persisted intent, never new values.
@@ -154,5 +155,12 @@ export async function clients({ requireWorker = false } = {}) {
 // Plain not-found only. A tenant_mismatch is an authorization signal,
 // not absence: treating it as not-found let bootstrap "create" over a
 // cross-tenant record and cleanup report a cross-tenant archive as
-// not-found success. It must fail closed everywhere.
-export const isNotFound = (error) => error?.status === 404 || error?.statusCode === 404 || error?.code === "not_found";
+// not-found success. It must fail closed everywhere. The real server
+// sends tenant_mismatch WITH status 404 (SDK errorFromResponse maps it
+// to NotFoundError), so a 404 carrying any code other than not_found
+// is not absence (round 4: status-only check returned true for it).
+export const isNotFound = (error) => {
+  const code = error?.code;
+  if (code !== undefined && code !== null && code !== "not_found") return false;
+  return error?.status === 404 || error?.statusCode === 404 || code === "not_found";
+};

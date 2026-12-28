@@ -66,14 +66,14 @@ test("P1-3 env guard: only allowlisted staging + SDK 0.18.0 passes; override exp
 
 // P1-4: baseRevision + run-order fencing
 test("P1-4 baseRevision: stale run cannot overwrite newer extracted value (rev99, base0)", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   app.partners[0].fields.panNumber = { value: "AAAPZ9999C", source: "extracted", revision: 99, provenance: null, tombstone: false };
   const result = reconcile(app, binding(app, { baseRevisions: { panNumber: 0, name: 5, fatherName: 5, dateOfBirth: 5 } }), output);
   assert.equal(result.application.partners[0].fields.panNumber.value, "AAAPZ9999C");
   assert.ok(result.conflictsAdded.some((c) => c.kind === "stale-base-revision"));
 });
 test("P1-4 run order: late older run fenced after newer run applied", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const newer = reconcile(app, binding(app, { runId: "run-new", sequence: 2 }), output);
   assert.equal(newer.outcome, "applied");
   const older = reconcile(newer.application, binding(app, { runId: "run-old", sequence: 1 }),
@@ -99,14 +99,14 @@ test("P2 bounds: NaN/Infinity rejected, values clamped", () => {
 test("P2 drift: strategy/providerId changes detected; only documented derived views ignored", () => {
   const desired = { id: "p", classification: { strategy: "ai" }, routes: [{ documentTypeId: "pan", extraction: { strategy: "ai", providerId: "external-ai-agent" } }] };
   const storedSame = { ...structuredClone(desired), orgId: "o", version: 1, status: "published", stages: [], routes: [{ documentTypeId: "pan", extraction: { strategy: "ai", providerId: "external-ai-agent", provider: { adapter: "external-ai-agent" } } }] };
-  assert.equal(sameConfigContent("processingPolicies", desired, storedSame), true);
+  assert.equal(sameConfigContent("processingPolicies", desired, storedSame, { expectedOrgId: "o" }), true);
   const drifted = structuredClone(storedSame); drifted.routes[0].extraction.strategy = "deterministic";
-  assert.equal(sameConfigContent("processingPolicies", desired, drifted), false);
+  assert.equal(sameConfigContent("processingPolicies", desired, drifted, { expectedOrgId: "o" }), false);
   const driftedProvider = structuredClone(storedSame); driftedProvider.routes[0].extraction.providerId = "other";
-  assert.equal(sameConfigContent("processingPolicies", desired, driftedProvider), false);
+  assert.equal(sameConfigContent("processingPolicies", desired, driftedProvider, { expectedOrgId: "o" }), false);
 });
 test("P2 reconcile validation: malformed application/binding/output rejected; invalid PAN/DOB unresolved", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   assert.throws(() => reconcile({ partners: [] }, binding(app), output), TypeError);
   assert.throws(() => reconcile(app, { runId: "r" }, output), TypeError);
   assert.throws(() => reconcile(app, binding(app), null), TypeError);
@@ -123,7 +123,7 @@ test("P2 keys: unambiguous encoding, undefined/blank seed rejected", () => {
   assert.throws(() => idempotencyKey({ ...base, seed: "  " }), TypeError);
 });
 test("P2 conflict dedupe actually exercised: re-delivery after registry loss adds no second conflict", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const first = reconcile(app, binding(app), output);
   const registryLost = structuredClone(first.application);
   registryLost.appliedRuns = []; registryLost.partners[0].slotState = {};
@@ -132,7 +132,7 @@ test("P2 conflict dedupe actually exercised: re-delivery after registry loss add
   assert.equal(second.application.conflicts.length, first.application.conflicts.length);
 });
 test("P2 A->B->A sequence: stale generation result quarantined at each replacement", () => {
-  const app = sampleApplication(); // partner A generation 1
+  const app = sampleApplication("phase0-001", 1); // partner A generation 1
   const appliedA = reconcile(app, binding(app, { runId: "run-a", sequence: 1 }), output);
   assert.equal(appliedA.outcome, "applied");
   const replaced = structuredClone(appliedA.application);

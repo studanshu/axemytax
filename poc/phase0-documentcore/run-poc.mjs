@@ -13,7 +13,7 @@
 // Resume is a separate process: resume-poc.mjs. Crash points: README.
 import { execSync } from "node:child_process";
 import path from "node:path";
-import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, isNonEmptyString, isPlainObject, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf } from "./lib/core.mjs";
+import { acquireLock, atomicWriteJson, CONFIG_IDS, decideStarter, FIXTURE_LINES, idempotencyKey, isNonEmptyString, pinnedFor, pocStateErrors, presentEqual, readStateFile, sha256, stateLockPath, syntheticPdf, verifyStartAcceptance } from "./lib/core.mjs";
 import { renameSync } from "node:fs";
 import { sampleApplication, SLOT } from "./lib/fixture.mjs";
 import { clients, configVersion, generation, REQUEST_TIMEOUT_MS, seed, sequence, stateDir, stateFile } from "./lib/env.mjs";
@@ -42,7 +42,17 @@ const existing = stateExists ? existingState : null;
 const pinned = pinnedFor(configVersion);
 const fixturePdf = syntheticPdf(FIXTURE_LINES);
 const fixtureHash = sha256(fixturePdf);
-const decision = decideStarter(existing, { seed, generation, sequence, pinned, contentSha256: fixtureHash });
+// Authenticated org is read back BEFORE the starter decision (read-only):
+// already-started/applied must never be reported across orgs with zero
+// network verification (round 4).
+const { consumer, sdkVersion, baseUrl, authenticatedOrgId } = await clients();
+const application = sampleApplication(seed, generation);
+const partner = application.partners[0];
+const decision = decideStarter(existing, {
+  seed, generation, sequence, pinned, contentSha256: fixtureHash,
+  orgId: authenticatedOrgId, applicationId: application.applicationId,
+  partnerId: partner.partnerId, slot: SLOT,
+});
 if (decision.action === "already-started" || decision.action === "already-applied") {
   console.log(JSON.stringify({ action: decision.action, runId: existing.receipts?.runId, documentId: existing.receipts?.documentId,
     note: decision.action === "already-applied"
@@ -62,8 +72,6 @@ if (decision.action === "archive-and-fresh") {
   console.error(`phase0: archived applied prior state to ${archived}`);
 }
 
-const application = sampleApplication(seed, generation);
-const partner = application.partners[0];
 const pdf = fixturePdf;
 const contentSha256 = fixtureHash;
 const binding = {
@@ -77,7 +85,6 @@ const keys = {
   upload: idempotencyKey({ operation: "upload", seed, ...binding, contentSha256, pinned }),
   start: idempotencyKey({ operation: "start", seed, ...binding, contentSha256, pinned }),
 };
-const { consumer, sdkVersion, baseUrl, authenticatedOrgId } = await clients();
 let documentCoreCommit = "unknown";
 try { documentCoreCommit = execSync("git -C ~/workspace/document-core rev-parse --short HEAD", { encoding: "utf8" }).trim(); } catch { /* evidence only */ }
 
@@ -109,11 +116,15 @@ const upload = await consumer.documents.upload(
 );
 // Absent org/id on the upload receipt never agrees: the document must
 // be positively stamped with the authenticated org before we proceed.
-if (!isNonEmptyString(upload?.document?.id) || !presentEqual(upload.document.orgId, authenticatedOrgId)) {
-  throw new Error(`upload receipt missing document id or org stamp (org ${upload?.document?.orgId ?? null}, expected ${authenticatedOrgId}); refusing to continue`);
+if (!isNonEmptyString(upload?.document?.id) || !presentEqual(upload.document.orgId, authenticatedOrgId)
+    || typeof upload?.deduplicated !== "boolean"
+    || (upload.document.externalRef !== undefined && upload.document.externalRef !== null
+        && (!presentEqual(upload.document.externalRef.type, state.intent.externalRef.type)
+            || !presentEqual(upload.document.externalRef.id, state.intent.externalRef.id)))) {
+  throw new Error(`upload receipt missing document id/org stamp/deduplicated flag or externalRef mismatch (org ${upload?.document?.orgId ?? null}, expected ${authenticatedOrgId}); refusing to continue`);
 }
 state.receipts.documentId = upload.document.id;
-state.receipts.uploadDeduplicated = upload.deduplicated ?? null;
+state.receipts.uploadDeduplicated = upload.deduplicated;
 lock.assertOwned();
 atomicWriteJson(stateFile, state);
 
@@ -126,27 +137,19 @@ const started = await consumer.fullProcessing.start(upload.document.id, {
   processingPolicyVersion: pinned.processingPolicyVersion,
   // force deliberately absent: never implicit force.
 }, { idempotencyKey: keys.start, timeoutMs: REQUEST_TIMEOUT_MS });
-const startedRunId = started?.fullProcessingRunId ?? started?.pipelineRunId;
-if (!isNonEmptyString(startedRunId) || !isNonEmptyString(started?.status)) {
-  // A start acceptance without a run id/status is outcome-unknown, not
-  // success: state keeps the documentId receipt and resume reconciles
-  // by same-key replay / run lookup. Never persist an absent runId as
-  // a started run.
-  throw new Error("start acceptance missing runId/status; outcome-unknown — run resume-poc.mjs (same-key replay/lookup), never a fresh key");
+// Shared acceptance identity (also the replay path in resume-poc.mjs):
+// runId/status/documentId/effectiveProcessing pins present-and-equal.
+// A deficient acceptance is outcome-unknown, not success: state keeps
+// the documentId receipt and resume reconciles by same-key replay /
+// run lookup. Never persist an absent/wrong identity as started.
+const acceptance = verifyStartAcceptance(started, {
+  documentId: upload.document.id, pinned, expectedOrgId: authenticatedOrgId,
+});
+if (!acceptance.valid) {
+  throw new Error(`start acceptance identity unproven (${acceptance.errors.join("; ")}); outcome-unknown — run resume-poc.mjs (same-key replay/lookup), never a fresh key`);
 }
-if (started.fullProcessingRunId !== undefined && started.pipelineRunId !== undefined
-    && started.fullProcessingRunId !== started.pipelineRunId) {
-  throw new Error("start acceptance carries conflicting run id fields; outcome-unknown — manual reconciliation");
-}
+const startedRunId = acceptance.runId;
 const eff = started.effectiveProcessing;
-if (!isPlainObject(eff)
-    || !presentEqual(eff.processingPolicyId, CONFIG_IDS.processingPolicyId)
-    || !presentEqual(eff.processingPolicyVersion, pinned.processingPolicyVersion)
-    || !presentEqual(eff.mappingProfileId, CONFIG_IDS.mappingProfileId)
-    || !presentEqual(eff.mappingProfileVersion, pinned.mappingProfileVersion)
-    || !presentEqual(eff.documentTypeId, pinned.documentTypeId)) {
-  throw new Error("start acceptance effectiveProcessing absent or pin-mismatched; outcome-unknown — run resume-poc.mjs, never a fresh key");
-}
 state.receipts.runId = startedRunId;
 state.receipts.startStatus = started.status;
 state.receipts.effectiveProcessing = eff;

@@ -41,13 +41,16 @@ const binding = (app, extra = {}) => ({
 const FIXTURE_HASH = sha256(syntheticPdf(FIXTURE_LINES));
 const intentFor = (extra = {}) => ({
   seed: "script-test", orgId: "document-core-agent-staging",
+  baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
   binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } },
   keys: { upload: "k-up", start: "k-start" }, contentSha256: FIXTURE_HASH,
   pinned: pinnedFor(1),
   externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
   writtenAt: new Date().toISOString(), ...extra,
 });
-const starterRequest = (extra = {}) => ({ seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1), contentSha256: FIXTURE_HASH, ...extra });
+const starterRequest = (extra = {}) => ({ seed: "script-test", generation: 1, sequence: 1, pinned: pinnedFor(1), contentSha256: FIXTURE_HASH,
+  orgId: "document-core-agent-staging", applicationId: "axemytax-phase0-app-script-test",
+  partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", ...extra });
 
 // ---------- P1-a starter retention awareness ----------
 test("P1-a decideStarter: existing intent any receipts state -> recover, never overwrite", () => {
@@ -184,19 +187,19 @@ test("P2 future writtenAt (clock skew) resolves by lookup, never replay", () => 
   assert.equal(decideResume(slight, null).action, "outcome-unknown-start"); // within skew tolerance
 });
 test("P2 reconcile validation: NaN baseRevision, unknown source, generation/sequence >= 1", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   assert.throws(() => reconcile(app, binding(app, { baseRevisions: { panNumber: NaN } }), output), TypeError);
   assert.throws(() => reconcile(app, binding(app, { baseRevisions: { panNumber: -1 } }), output), TypeError);
   assert.throws(() => reconcile(app, binding(app, { generation: 0 }), output), TypeError);
   assert.throws(() => reconcile(app, binding(app, { sequence: 0 }), output), TypeError);
-  const unknown = sampleApplication();
+  const unknown = sampleApplication("phase0-001", 1);
   unknown.partners[0].fields.panNumber = { value: "AAAPZ9999C", source: "imported-mystery", revision: 1, provenance: null, tombstone: false };
   const result = reconcile(unknown, binding(unknown), output);
   assert.equal(result.application.partners[0].fields.panNumber.value, "AAAPZ9999C");
   assert.ok(result.conflictsAdded.some((c) => c.field === "panNumber" && c.kind === "unknown-source-preserved"));
 });
 test("P2 missing snapshot does not advance slot sequence", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const result = reconcile(app, binding(app, { baseRevisions: { name: 3 } }), output);
   assert.ok(result.conflictsAdded.some((c) => c.kind === "missing-base-revision"));
   assert.equal(result.application.partners[0].slotState["partner-pan"], undefined);
@@ -207,7 +210,7 @@ test("P2 missing snapshot does not advance slot sequence", () => {
 });
 test("P2 legacy scalar slot state quarantines deterministically (no order-dependent seeding)", () => {
   for (const slot of ["partner-pan", "partner-aadhaar"]) {
-    const app = sampleApplication();
+    const app = sampleApplication("phase0-001", 1);
     app.partners[0].lastAppliedSequence = 7;
     const result = reconcile(app, binding(app, { slot, sequence: 8 }), output);
     assert.equal(result.outcome, "quarantined", slot);
@@ -217,7 +220,7 @@ test("P2 legacy scalar slot state quarantines deterministically (no order-depend
   }
 });
 test("P2 quarantine conflicts persist documentId", () => {
-  const app = sampleApplication(); app.status = "submitted";
+  const app = sampleApplication("phase0-001", 1); app.status = "submitted";
   const result = reconcile(app, binding(app), output);
   assert.equal(result.conflictsAdded[0].documentId, "doc-1");
   assert.equal(result.conflictsAdded[0].kind, "quarantined");
@@ -302,7 +305,7 @@ test("script P1-a starter rerun over expired no-receipt intent: no duplicate upl
   const intent = intentFor({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
   // The upload DID commit server-side before the crash; no receipt locally.
   seedState(dir,
-    { intent, application: sampleApplication("script-test"), receipts: {}, appliedMarker: null },
+    { intent, application: sampleApplication("script-test", 1), receipts: {}, appliedMarker: null },
     { calls: [], config: {}, documents: [{ id: "doc_fake_1", orgId: "document-core-agent-staging", externalRef: intent.externalRef }],
       runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
                declaredDocumentTypeId: "pan",
@@ -327,8 +330,8 @@ test("script P1-a starter rerun over expired no-receipt intent: no duplicate upl
 test("script P2 PHASE0_SEQUENCE=2 reprocessing works after applied; blocked while unresolved", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-seq2-"));
   seedState(dir,
-    { intent: intentFor(), application: sampleApplication("script-test"),
-      receipts: { documentId: "doc_fake_1", runId: "run_fake_1" }, appliedMarker: { runId: "run_fake_1" } },
+    { intent: intentFor(), application: sampleApplication("script-test", 1),
+      receipts: { documentId: "doc_fake_1", runId: "run_fake_1" }, appliedMarker: { runId: "run_fake_1", at: new Date().toISOString() } },
     { calls: [], runs: [], config: {}, documents: [] });
   const blocked = await runScript("run-poc.mjs", scriptEnv(dir, { PHASE0_SEQUENCE: "1" }));
   assert.equal(blocked.code, 0); // already-applied, no mutation
@@ -348,7 +351,7 @@ test("script P1-b expired start with unrelated unpinned run: not adopted, no res
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-nopin-"));
   const intent = intentFor({ writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() });
   seedState(dir,
-    { intent, application: sampleApplication("script-test"), receipts: { documentId: "doc_fake_1" }, appliedMarker: null },
+    { intent, application: sampleApplication("script-test", 1), receipts: { documentId: "doc_fake_1" }, appliedMarker: null },
     { calls: [], config: {}, documents: [{ id: "doc_fake_1", externalRef: intent.externalRef }],
       runs: [{ id: "run_someone_else", documentId: "doc_fake_1", status: "awaiting-agent" }] });
   const resumed = await runScript("resume-poc.mjs", scriptEnv(dir));
@@ -398,6 +401,7 @@ test("script P1-c absent fencing tokens / wrong worker org / wrong consumer org 
   writeFileSync(path.join(dir, ".local/result.json"), JSON.stringify(result()));
   const fake = fakeState(dir);
   fake.serverPacket = packetFor();
+  fake.serverFencingToken = "fence-1";
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify(fake));
   const wrongWorker = await runScript("complete-identification.mjs", scriptEnv(dir, { FAKE_DC_WORKER_ORG: "some-other-org" }));
   assert.notEqual(wrongWorker.code, 0, wrongWorker.stdout + wrongWorker.stderr);
@@ -423,7 +427,7 @@ test("script P2 bootstrap preflight workspace-read failure fails closed before a
 test("script P2 cleanup ownership loss is not swallowed and evidence is not written", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-r2-cleanup-"));
   seedState(dir,
-    { intent: intentFor(), application: sampleApplication("script-test"),
+    { intent: intentFor(), application: sampleApplication("script-test", 1),
       receipts: { documentId: "doc_fake_1", runId: "run_fake_1" }, appliedMarker: null },
     { calls: [], runs: [], config: {}, documents: [{ id: "doc_fake_1" }] });
   const env = scriptEnv(dir, { FAKE_DC_DELETE_DELAY_MS: "6000" });

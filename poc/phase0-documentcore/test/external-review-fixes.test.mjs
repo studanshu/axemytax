@@ -128,14 +128,14 @@ test("P1-3 A->B->A context switch: returning to org A with B's document/run stil
 
 // ---------- P1-4 reconciliation class ----------
 test("P1-4 applicationId mismatch quarantines, never applies", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const result = reconcile(app, binding(app, { applicationId: "some-other-app" }), output);
   assert.equal(result.outcome, "quarantined");
   assert.equal(result.reason, "application-mismatch");
   assert.equal(result.application.partners[0].fields.panNumber.value, null);
 });
 test("P1-4 PAN+Aadhaar same partner out of order: both slots apply", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   // Aadhaar slot (sequence 2) completes first, PAN slot (sequence 1) after.
   const aadhaar = reconcile(app, binding(app, { slot: "partner-aadhaar", runId: "run-aadhaar", sequence: 2, documentId: "doc-aadhaar" }), output);
   assert.equal(aadhaar.outcome, "applied");
@@ -145,7 +145,7 @@ test("P1-4 PAN+Aadhaar same partner out of order: both slots apply", () => {
   assert.equal(pan.application.partners[0].slotState["partner-aadhaar"].lastAppliedSequence, 2);
 });
 test("P1-4 same-slot supersede: newer sequence applies, stale sequence/generation quarantined", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const newer = reconcile(app, binding(app, { runId: "run-2", sequence: 2 }), output);
   assert.equal(newer.outcome, "applied");
   const stale = reconcile(newer.application, binding(app, { runId: "run-1-late", sequence: 1 }),
@@ -154,7 +154,7 @@ test("P1-4 same-slot supersede: newer sequence applies, stale sequence/generatio
   assert.equal(stale.application.partners[0].fields.panNumber.value, "AAAPZ1234C");
 });
 test("P1-4 per-field snapshots: manual edit between start/completion preserved, untouched field applies", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   app.partners[0].fields.name = { value: null, source: "empty", revision: 0, provenance: null, tombstone: false };
   const snapshots = { panNumber: 0, name: 0, fatherName: 5, dateOfBirth: 2 };
   // User types a name while processing runs (revision moves 0 -> 1, manual).
@@ -166,7 +166,7 @@ test("P1-4 per-field snapshots: manual edit between start/completion preserved, 
   assert.ok(result.conflictsAdded.some((c) => c.field === "name" && c.kind === "manual-preserved"));
 });
 test("P1-4 max-revision trap: high revision on one field cannot license overwriting a moved field", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   // panNumber extracted at revision 2 (snapshot was 1: it moved);
   // fatherName revision 99 would make a max-based baseRevision 99 and
   // wrongly allow the stale run to overwrite panNumber.
@@ -177,7 +177,7 @@ test("P1-4 max-revision trap: high revision on one field cannot license overwrit
   assert.ok(result.conflictsAdded.some((c) => c.field === "panNumber" && c.kind === "stale-base-revision"));
 });
 test("P1-4 missing per-field snapshot fails closed; legacy scalar baseRevision rejected", () => {
-  const app = sampleApplication();
+  const app = sampleApplication("phase0-001", 1);
   const result = reconcile(app, binding(app, { baseRevisions: { name: 3 } }), output);
   assert.equal(result.application.partners[0].fields.panNumber.value, null);
   assert.ok(result.conflictsAdded.some((c) => c.field === "panNumber" && c.kind === "missing-base-revision"));
@@ -311,12 +311,14 @@ test("script P1-2/P2 expired outcome-unknown: multi-match externalRef fails clos
   const dir = mkdtempSync(path.join(tmpdir(), "phase0-expired-multi-"));
   const env = scriptEnv(dir);
   mkdirSync(path.join(dir, ".local"), { recursive: true });
-  const ref = { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" };
+  const ref = { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" };
   writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
-    intent: { seed: "script-test", orgId: "document-core-agent-staging", externalRef: ref,
+    intent: { seed: "script-test", orgId: "document-core-agent-staging",
+              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0", externalRef: ref,
+              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
               keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
               binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
-    application: sampleApplication("script-test"), receipts: {}, appliedMarker: null,
+    application: sampleApplication("script-test", 1), receipts: {}, appliedMarker: null,
   }));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], runs: [], config: {}, documents: [
     { id: "doc_a", externalRef: ref }, { id: "doc_b", externalRef: ref }] }));
@@ -331,13 +333,14 @@ test("script P1-2 expired start: unique existing run adopted by lookup, no resub
   mkdirSync(path.join(dir, ".local"), { recursive: true });
   writeFileSync(path.join(dir, ".local/state.json"), JSON.stringify({
     intent: { seed: "script-test", orgId: "document-core-agent-staging",
-              externalRef: { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" },
+              baseUrl: "https://document-core-api-601209013010.asia-south1.run.app", sdkVersion: "0.18.0",
+              externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" },
               keys: { upload: "k-up", start: "k-start" }, pinned: { ...PINNED }, contentSha256: "abc",
               binding: { applicationId: "axemytax-phase0-app-script-test", partnerId: "axemytax-phase0-partner-script-test", slot: "partner-pan", generation: 1, sequence: 1, mappingProfileVersion: 1, baseRevisions: { panNumber: 0, name: 3, fatherName: 5, dateOfBirth: 2 } }, writtenAt: new Date(Date.now() - IDEMPOTENCY_RETENTION_MS - 1000).toISOString() },
-    application: sampleApplication("script-test"), receipts: { documentId: "doc_fake_1" }, appliedMarker: null,
+    application: sampleApplication("script-test", 1), receipts: { documentId: "doc_fake_1" }, appliedMarker: null,
   }));
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify({ calls: [], config: {},
-    documents: [{ id: "doc_fake_1", externalRef: { type: "axemytax-phase0-application", id: "app:partner:partner-pan:g1:s1" } }],
+    documents: [{ id: "doc_fake_1", externalRef: { type: "axemytax-phase0-application", id: "axemytax-phase0-app-script-test:axemytax-phase0-partner-script-test:partner-pan:g1:s1" } }],
     runs: [{ id: "run_fake_1", documentId: "doc_fake_1", orgId: "document-core-agent-staging", status: "awaiting-agent",
              declaredDocumentTypeId: "pan",
              typeResolution: { status: "declared", documentTypeId: "pan", documentTypeVersion: 1 },
@@ -402,6 +405,7 @@ test("script P1-3 worker completion: wrong-org/unrelated claim never reaches pol
   // Correctly bound claim completes exactly once.
   const fake = fakeState(dir);
   fake.serverPacket = packetFor();
+  fake.serverFencingToken = "fence-1";
   writeFileSync(path.join(dir, "fake-dc.json"), JSON.stringify(fake));
   writeFileSync(path.join(dir, ".local/claim.json"), JSON.stringify(makeClaim()));
   const ok = await runScript("complete-identification.mjs", env);

@@ -273,3 +273,64 @@ one would be fabrication.
   worktree — completion exited 0 and poll was invoked; after the fix
   both rotated-lease and rotated-token variants are rejected before
   poll. Staging re-run end-to-end (seed phase0-004, config v4).
+
+### 2026-12-28 — Independent re-review round 4: acceptance/envelope/cleanup identity residuals (Phase 0, PR #7)
+- **Finding:** Named round-3 findings passed; NOT READY narrowly.
+  (P1-1) Cleanup archived both configs at the policy pin — mapping v2 /
+  policy v1 archived mapping@1, pinned mapping@2 stayed published,
+  exit 0. (P1-2) Resume replay acceptance judged only runId — absent
+  status + all-wrong `effectiveProcessing` persisted as started.
+  (P1-3) Status/result envelope identity unbound — other
+  run/document/org + empty mapping applied a marker, exit 0. P2s:
+  bootstrap created/published org unchecked while claims said identity
+  verified; acceptance `documentTypeVersion` unjudged; `isNotFound`
+  true for `tenant_mismatch`+404 (the real server sends both);
+  starter other-org already-started exit 0 with zero network;
+  `pocStateErrors` accepted absent receipts (resumer TypeError),
+  binding version ≠ pin, `application:{}`; slot `__proto__` fencing
+  lost to prototype assignment/JSON; adoption garbage status unique;
+  API absence defaults (`pinnedFor`/`configDefinitions`/
+  `sampleApplication`); `sameConfigContent` expectedOrgId omitted
+  agreed on mismatch; heartbeat judged only taskId; fake SDK absence
+  agreement (getTask defaults, heartbeat any token when unseeded,
+  status/result defaults); `deletedAt` ""/false read live, cleanup
+  any-string `deletedAt`; unsanitized seed in archive filename.
+- **Category:** authorization/tenancy | idempotency | versioning |
+  contract | negative testing
+- **Root cause:** round 3 fixed absence-as-agreement where identity was
+  compared, but acceptance/envelope/cleanup paths still judged a
+  subset of the identity (one pin for two configs, runId without pins,
+  status without run/document/org) — partial identity reads as full
+  identity. The fake SDK encoded the same absence agreement, so
+  script tests could not catch it.
+- **Pattern audit:** every acceptance/envelope/cleanup/bootstrap/
+  heartbeat/delete/archive response in the POC; starter/resume/
+  adoption decisions; persisted-state shape; API/env defaults
+  inventory. Real-shape evidence before judging: read-only staging
+  envelope probe (run ids/documentId/effectiveProcessing present,
+  envelope orgId absent, mappingResult org/profile present,
+  effectiveProcessing has no documentTypeVersion) + SDK types;
+  bootstrap created/published org requirement then proved against real
+  staging responses in the rerun; delete response carries only
+  id+deletedAt, so org there is present-judged and worded as scoped.
+- **Prevention:** shared `verifyStartAcceptance`/`verifyRunEnvelope`/
+  `effectiveProcessingErrors` as the only acceptance/envelope identity
+  path (present-and-equal required carriers, present-judged scoped
+  absences, empty mapping never applies per architecture §7);
+  own-pin cleanup; org-bound starter (authenticated org read back
+  before already-started/applied); `isNotFound` rejects any non-
+  `not_found` code; tightened `pocStateErrors`; defineProperty slot
+  fencing; adoption status whitelist; API defaults removed, operator
+  env defaults inventoried as explicit choices bound into identity;
+  fake SDK tightened to real-shape standard (unknown run not-found,
+  unseeded packet/token never agree).
+- **Regression test:** `poc/phase0-documentcore/test/review-round4.test.mjs`
+  (17 tests: reviewer P1 sequences script-level — own-pin cleanup with
+  archive call versions, replay wrong-pins exit 5 with no runId
+  persisted then valid replay recovers, other-identity/empty-mapping
+  result exit 8 with no marker, other-run status exit 11 — plus P2
+  unit/script probes). Suite fails on previous head `f4565f8`.
+  Staging re-run end-to-end (seed phase0-005, config v5): bootstrap
+  org identity verified live; starter start hit 429
+  idempotency-in-flight, resume same-key replay acceptance verified
+  live; envelope identity, reconcile, own-pin cleanup, queue empty.
