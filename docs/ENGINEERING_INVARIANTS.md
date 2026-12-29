@@ -565,3 +565,15 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   from its form field even if the original upload was replaced. Enforced
   by `DraftEditor.tsx`, `IdentityReview.tsx` and `src/api/llpDraftEdits.ts`.
   Deployed behavior is UNVERIFIED until Phase 8.
+
+## Phase 6 internal submission
+
+- Submission is available on the existing document review screen. The
+  editor requires pending edits and selections to be saved first and sends
+  only the known saved revision to the staging API. The API is authoritative
+  for checklist validation and snapshot creation.
+- An uncertain response requires reloading the same application. A
+  submitted application opens with its internal receipt, including the
+  application reference and submission time. The form labels the
+  outstanding CA-dependent items before submission. Browser and staging
+  behavior are UNVERIFIED until Phase 8.
