@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { projectDraft, projectDraftList } from "../src/api/llpDraft.ts";
+import { projectDraft, projectDraftList, saveDraft } from "../src/api/llpDraft.ts";
 import {
   createSaveUploadCoordinator, hasUnsavedWork, partnerUploadBusy,
   saveBlockedByUploads, submitBlockedByUploads,
@@ -209,24 +209,172 @@ test("empty draft page with a cursor projects the cursor, not end-of-list", () =
     { applications: [], nextCursor: "after-revoked" });
 });
 
-// Partner processing status: tolerant consumption until the backend
-// contract lands — known values pass through, anything else is dropped
-// and the draft still loads.
-test("partner processingStatus is projected only when known", () => {
+// Partner processing status, aligned to the real backend contract
+// (axemytax-api PR #10): `identityProcessing` on draft GET partners[].
+// Tolerant consumption: absent/malformed drops (sub-parts individually)
+// and the draft still loads; the earlier guessed `processingStatus`
+// field is not consumed.
+test("partner identityProcessing projects the real backend shape", () => {
   const draftWith = (partner) => projectDraft({
     id: uuid(1), status: "draft", revision: 1, fields: {},
     partners: [{ id: "p1", generation: 0, fields: {}, ...partner }],
   }, uuid(1));
-  for (const status of ["processing", "partial", "complete", "conflicts-pending"]) {
-    assert.equal(draftWith({ processingStatus: status }).partners[0].processingStatus, status);
+  // Full shape as the backend derives it (README example, extended).
+  const projected = draftWith({
+    identityProcessing: {
+      status: "partial",
+      counts: { uploaded: 3, pending: 1, terminal: 2, review: 1, failed: 1, superseded: 0 },
+      documents: {
+        pan: { status: "review", sequence: 1, jobId: uuid(2), terminal: true },
+        epic: { status: "queued", sequence: 1, jobId: uuid(3), terminal: false },
+        "masked-aadhaar": { status: "empty", sequence: 0, terminal: false },
+        passport: {
+          status: "failed", sequence: 1, jobId: uuid(4), terminal: true,
+          reason: "processing_timeout",
+        },
+      },
+      reconciliation: {
+        status: "conflicts-pending",
+        conflicts: ["name"],
+        fields: {
+          name: {
+            status: "conflict",
+            candidates: [
+              { type: "pan", jobId: uuid(2), value: "Asha Rao", decision: "tentative" },
+              { type: "epic", jobId: uuid(3), value: "Asha R", decision: null },
+            ],
+            current: { value: "Asha Rao", source: "manual" },
+          },
+          dateOfBirth: { status: "agreed", candidates: [], current: null },
+        },
+      },
+    },
+  }).partners[0].identityProcessing;
+  assert.deepEqual(projected, {
+    status: "partial",
+    counts: { uploaded: 3, pending: 1, terminal: 2, review: 1, failed: 1, superseded: 0 },
+    documents: {
+      pan: { status: "review", sequence: 1, terminal: true },
+      epic: { status: "queued", sequence: 1, terminal: false },
+      "masked-aadhaar": { status: "empty", sequence: 0, terminal: false },
+      passport: { status: "failed", sequence: 1, terminal: true },
+    },
+    // Candidate/current identity values are not projected; only the
+    // conflicted field names and per-field statuses travel.
+    reconciliation: {
+      status: "conflicts-pending",
+      conflicts: ["name"],
+      fields: { name: { status: "conflict" }, dateOfBirth: { status: "agreed" } },
+    },
+  });
+  assert.doesNotMatch(JSON.stringify(projected), /Asha/);
+  for (const status of ["empty", "processing", "partial", "complete", "conflicts-pending"]) {
+    assert.equal(
+      draftWith({ identityProcessing: { status } }).partners[0].identityProcessing.status,
+      status);
   }
+  // Absent / malformed / guessed-field-only: dropped, draft loads.
   for (const partner of [
-    {}, { processingStatus: "unknown-future-state" }, { processingStatus: 42 },
-    { processingStatus: null }, { processingStatus: { status: "processing" } },
+    {}, { identityProcessing: null }, { identityProcessing: "processing" },
+    { identityProcessing: { status: "unknown-future-state" } },
+    { identityProcessing: { status: 42 } }, { identityProcessing: {} },
+    { processingStatus: "complete" },
   ]) {
-    assert.equal(draftWith(partner).partners[0].processingStatus, undefined);
+    assert.equal(draftWith(partner).partners[0].identityProcessing, undefined);
   }
-  // Rendered on the partner card (both steps) from copy data, only when known.
+  // Malformed sub-parts drop individually; a known status survives.
+  const degraded = draftWith({
+    identityProcessing: {
+      status: "complete",
+      counts: { uploaded: 99, pending: 0, terminal: 99, review: 0, failed: 0, superseded: 0 },
+      documents: {
+        pan: { status: "review", sequence: "one", terminal: true },
+        epic: { status: "review", sequence: 2, terminal: true },
+        bogus: { status: "review", sequence: 1, terminal: true },
+      },
+      reconciliation: {
+        status: "conflicts-pending",
+        conflicts: ["name", "name", "capitalContribution", 42],
+        fields: { name: { status: "bogus" }, panNumber: { status: "single" } },
+      },
+    },
+  }).partners[0].identityProcessing;
+  assert.deepEqual(degraded, {
+    status: "complete",
+    documents: { epic: { status: "review", sequence: 2, terminal: true } },
+    reconciliation: {
+      status: "conflicts-pending",
+      conflicts: ["name"],
+      fields: { panNumber: { status: "single" } },
+    },
+  });
+  const noReconciliation = draftWith({
+    identityProcessing: {
+      status: "processing",
+      counts: { uploaded: 1, pending: 1, terminal: 0, review: 0, failed: 0, superseded: 0 },
+      reconciliation: { status: "bogus", conflicts: "name" },
+    },
+  }).partners[0].identityProcessing;
+  assert.equal(noReconciliation.reconciliation, undefined);
+  assert.equal(noReconciliation.counts.uploaded, 1);
+  // Rendered on the partner card (both steps) from copy data: status,
+  // counts, and reconciliation conflict field labels.
   const editor = source("src/pages/LLPApplication/DraftEditor.tsx");
-  assert.match(editor, /copy\.partnerProcessing\[partner\.processingStatus\]/);
+  assert.match(editor, /copy\.partnerProcessing\[partner\.identityProcessing\.status\]/);
+  assert.match(editor, /copy\.partnerProcessingCounts\(partner\.identityProcessing\.counts\)/);
+  assert.match(editor, /partner\.identityProcessing\.reconciliation\?\.conflicts/);
+  assert.doesNotMatch(editor, /processingStatus/);
+});
+
+// The backend rejects any manual panNumber in partner fields with 400
+// (set, restate, or clear — whole patch). The save payload must never
+// carry one, however the edit arrived (retained pre-removal edits,
+// restating the saved value, clearing it); PAN identity acceptances
+// are the only panNumber key allowed, under identityAcceptances.
+test("save payload never sends panNumber in fields: set, restate, clear, add", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 2 }));
+  const user = { getIdToken: async () => "token" };
+  const record = (value, sourceName = "manual") => ({ value, source: sourceName, revision: 1 });
+  const draft = {
+    id: "app", revision: 1, fields: {},
+    partners: [
+      { id: "p1", fields: { panNumber: record("ABCDE1234F", "confirmed"), name: record("Asha") } },
+      { id: "p2", fields: { panNumber: record("FGHIJ5678K", "confirmed") } },
+      { id: "p3", fields: {} },
+    ],
+  };
+  await saveDraft(user, draft, {
+    fields: { panNumber: "ABCDE1234F", proposedName: "Acme LLP" },
+    partners: [
+      // Restate the saved confirmed PAN exactly.
+      { id: "p1", op: "edit", fields: { panNumber: "ABCDE1234F", name: "Asha Rao" } },
+      // Clear it, and set a different one with whitespace/case noise.
+      { id: "p2", op: "edit", fields: { panNumber: "" } },
+      { id: "p3", op: "edit", fields: { panNumber: "  zzzzz9999z ", fatherName: "Rao" } },
+      // New partner carrying a manual PAN.
+      { id: "p4", op: "add", fields: { role: "partner", panNumber: "ZZZZZ9999Z" } },
+      // Acceptance plus a manual field for the same key: only the
+      // acceptance may travel.
+      {
+        id: "p1", op: "edit", fields: { panNumber: "ZZZZZ9999Z" },
+        identityAcceptances: {
+          panNumber: { type: "pan", jobId: "job-1", sequence: 1, value: "ABCDE1234F" },
+        },
+      },
+      { id: "p2", op: "remove" },
+    ],
+  });
+  const payload = JSON.parse(fetch.mock.calls[0].arguments[1].body);
+  assert.deepEqual(payload.fields, { proposedName: "Acme LLP" });
+  for (const partner of payload.partners) {
+    assert.ok(!("panNumber" in (partner.fields ?? {})),
+      `panNumber leaked in fields for ${partner.id}`);
+  }
+  assert.deepEqual(payload.partners[0].fields, { name: "Asha Rao" });
+  assert.deepEqual(payload.partners[1].fields, {});
+  assert.deepEqual(payload.partners[2].fields, { fatherName: "Rao" });
+  assert.deepEqual(payload.partners[3].fields, { role: "partner" });
+  assert.deepEqual(payload.partners[4].identityAcceptances,
+    { panNumber: { type: "pan", jobId: "job-1", sequence: 1 } });
+  assert.doesNotMatch(JSON.stringify(payload), /ZZZZZ9999Z|zzzzz9999z/);
 });

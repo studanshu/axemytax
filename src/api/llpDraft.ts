@@ -9,25 +9,49 @@ export type FieldRecord = {
 export type FieldRecords = Record<string, FieldRecord | undefined>;
 export type FieldEdits = Record<string, string>;
 /**
- * Partner-level identity-processing status, as discussed for the
- * backend (processing / partial / complete / conflicts-pending). The
- * backend does not send it yet (axemytax-api PR #10 has no such field),
- * so this is tolerant consumption: when a draft partner carries a
- * known `processingStatus` it is rendered on the partner card/review;
- * absent, unknown, or malformed values are dropped and the draft loads
- * exactly as today. If the backend adopts a different field name or
- * shape, only this projection changes.
+ * Partner-level identity-processing status, per the backend contract
+ * (axemytax-api PR #10): every partner on a draft GET carries
+ * `identityProcessing`, derived server-side from the latest job in
+ * each of the four document slots. `complete`/`conflicts-pending`
+ * mean every uploaded document is terminal (review/failed/superseded)
+ * — `complete` can still carry `counts.failed > 0`. Consumption stays
+ * tolerant: an absent or malformed object (older backend, future
+ * shape) is dropped and the draft loads exactly as before; malformed
+ * sub-parts (counts/documents/reconciliation) are dropped individually
+ * without losing a known status. Reconciliation candidate/current
+ * values are deliberately not projected — the review suggestions are
+ * the surface for identity values; only field statuses and the
+ * conflicted field names travel.
  */
 export type PartnerProcessingStatus =
-  "processing" | "partial" | "complete" | "conflicts-pending";
-export const partnerProcessingStatuses = new Set<string>([
-  "processing", "partial", "complete", "conflicts-pending",
-]);
+  "empty" | "processing" | "partial" | "complete" | "conflicts-pending";
+export type IdentityProcessingCounts = {
+  uploaded: number;
+  pending: number;
+  terminal: number;
+  review: number;
+  failed: number;
+  superseded: number;
+};
+export type IdentityProcessing = {
+  status: PartnerProcessingStatus;
+  counts?: IdentityProcessingCounts;
+  documents?: Partial<Record<SlotType, {
+    status: string;
+    sequence: number;
+    terminal: boolean;
+  }>>;
+  reconciliation?: {
+    status: "none" | "pending" | "agreed" | "conflicts-pending";
+    conflicts: string[];
+    fields: Record<string, { status: "single" | "agreed" | "conflict" | "resolved" }>;
+  };
+};
 export type Partner = {
   id: string;
   generation: number;
   fields: FieldRecords;
-  processingStatus?: PartnerProcessingStatus;
+  identityProcessing?: IdentityProcessing;
 };
 export type Draft = {
   id: string;
@@ -258,6 +282,86 @@ function projectFieldRecords(value: unknown): FieldRecords | undefined {
   return fields;
 }
 
+const partnerProcessingStatuses = new Set<string>([
+  "empty", "processing", "partial", "complete", "conflicts-pending",
+]);
+const reconciliationStatuses = new Set<string>([
+  "none", "pending", "agreed", "conflicts-pending",
+]);
+const reconciliationFieldStatuses = new Set<string>([
+  "single", "agreed", "conflict", "resolved",
+]);
+const identitySlotTypes = ["pan", "masked-aadhaar", "epic", "passport"] as const;
+const countKeys = ["uploaded", "pending", "terminal", "review", "failed", "superseded"] as const;
+
+/**
+ * Tolerant bounded projection of `identityProcessing`: absent, unknown
+ * status, or a non-object yields undefined (the draft still loads);
+ * malformed counts/documents/reconciliation drop individually. Counts
+ * are bounded by the four slots; conflict names are filtered to the
+ * known review fields and deduped.
+ */
+export function projectIdentityProcessing(value: unknown): IdentityProcessing | undefined {
+  if (!isRecord(value) || typeof value.status !== "string" ||
+      !partnerProcessingStatuses.has(value.status)) return undefined;
+  const projected: IdentityProcessing = {
+    status: value.status as PartnerProcessingStatus,
+  };
+  if (isRecord(value.counts) && countKeys.every((key) =>
+    Number.isSafeInteger((value.counts as Record<string, unknown>)[key]) &&
+    ((value.counts as Record<string, number>)[key]) >= 0 &&
+    ((value.counts as Record<string, number>)[key]) <= identitySlotTypes.length)) {
+    projected.counts = Object.fromEntries(
+      countKeys.map((key) => [key, (value.counts as Record<string, number>)[key]]),
+    ) as IdentityProcessingCounts;
+  }
+  if (isRecord(value.documents)) {
+    const documents: NonNullable<IdentityProcessing["documents"]> = {};
+    for (const type of identitySlotTypes) {
+      const document = value.documents[type];
+      if (isRecord(document) && boundedString(document.status, 32) &&
+          document.status.length > 0 &&
+          Number.isSafeInteger(document.sequence) &&
+          (document.sequence as number) >= 0 &&
+          typeof document.terminal === "boolean") {
+        documents[type] = {
+          status: document.status,
+          sequence: document.sequence as number,
+          terminal: document.terminal,
+        };
+      }
+    }
+    if (Object.keys(documents).length) projected.documents = documents;
+  }
+  if (isRecord(value.reconciliation) &&
+      typeof value.reconciliation.status === "string" &&
+      reconciliationStatuses.has(value.reconciliation.status) &&
+      Array.isArray(value.reconciliation.conflicts)) {
+    const conflicts = [...new Set(value.reconciliation.conflicts.filter(
+      (key): key is string => typeof key === "string" &&
+        (reviewKeys as readonly string[]).includes(key)))];
+    const fields: NonNullable<IdentityProcessing["reconciliation"]>["fields"] = {};
+    if (isRecord(value.reconciliation.fields)) {
+      for (const key of reviewKeys) {
+        const field = value.reconciliation.fields[key];
+        if (isRecord(field) && typeof field.status === "string" &&
+            reconciliationFieldStatuses.has(field.status)) {
+          fields[key] = {
+            status: field.status as "single" | "agreed" | "conflict" | "resolved",
+          };
+        }
+      }
+    }
+    projected.reconciliation = {
+      status: value.reconciliation.status as
+        NonNullable<IdentityProcessing["reconciliation"]>["status"],
+      conflicts,
+      fields,
+    };
+  }
+  return projected;
+}
+
 /**
  * Bounded projection of a draft response, like projectSlotStatus: a malformed
  * payload fails closed as service_unavailable instead of white-screening the
@@ -284,12 +388,10 @@ export function projectDraft(result: unknown, id: string): Draft {
     const partnerFields = projectFieldRecords(partner.fields);
     if (!partnerFields) return fail();
     seen.add(partner.id);
+    const identityProcessing = projectIdentityProcessing(partner.identityProcessing);
     partners.push({
       id: partner.id, generation: partner.generation as number, fields: partnerFields,
-      ...(typeof partner.processingStatus === "string" &&
-        partnerProcessingStatuses.has(partner.processingStatus)
-        ? { processingStatus: partner.processingStatus as PartnerProcessingStatus }
-        : {}),
+      ...(identityProcessing && { identityProcessing }),
     });
   }
   return {
@@ -320,9 +422,12 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
   // as "manual" would downgrade its provenance (M1). New partners have no
   // saved values, so their fields pass through untouched.
   // PAN is document-derived only: a manual panNumber edit (e.g. retained
-  // from before the manual field was removed) never enters the PATCH, so it
-  // cannot overwrite a confirmed/extracted PAN. Identity acceptances for
-  // panNumber still travel via identityAcceptances below.
+  // from before the manual field was removed) never enters the PATCH —
+  // set, restate, or clear. This strip is load-bearing, not just
+  // overwrite protection: the backend (axemytax-api PR #10) rejects any
+  // manual panNumber in partner fields with 400, whole patch included.
+  // Identity acceptances for panNumber still travel via
+  // identityAcceptances below.
   const normalize = (fields: FieldEdits, saved?: FieldRecords) => Object.fromEntries(
     Object.entries(fields)
       .filter(([key]) => key !== "panNumber")

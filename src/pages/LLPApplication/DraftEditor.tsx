@@ -17,7 +17,7 @@ import MKTypography from "components/MKTypography";
 import type { LlpField } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
 import { getDraft, isAuthError, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
-import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
+import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, IdentityProcessing, PartnerEdit, SubmissionProblems } from "api/llpDraft";
 import {
   applyFieldEdit, createSaveUploadCoordinator, emptyEdits, ensurePartnerSavedBeforeUpload,
   hasEdits, hasUnsavedWork, partnerUploadBusy, restoreEdits,
@@ -28,7 +28,7 @@ import { anchorLeavesDraft, shouldBlockNavigation } from "api/llpNavigationGuard
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 import IdentityReview from "pages/LLPApplication/IdentityReview";
 
-const { copy, businessFields, partnerFields, panField, identitySlots } = llpFormData;
+const { copy, businessFields, partnerFields, partnerReviewFields, panField, identitySlots } = llpFormData;
 
 function Fields({ definitions, saved, edits, suggestions, disabled, onEdit, onUndo }: {
   definitions: LlpField[];
@@ -510,7 +510,7 @@ export default function DraftEditor({
   // remount the card's upload slots and drop their preparing activity
   // from the registry, dropping the guards mid-upload.
   const draftPartnerIds = new Set(draft.partners.map((partner) => partner.id));
-  const partners: { id: string; fields: FieldRecords; processingStatus?: string }[] = [
+  const partners: { id: string; fields: FieldRecords; identityProcessing?: IdentityProcessing }[] = [
     ...draft.partners.filter((partner) => pending.get(partner.id)?.op !== "remove"),
     ...edits.partners.flatMap((change) =>
       change.op === "add" && !draftPartnerIds.has(change.id) ? [{ id: change.id, fields: {} }] : []),
@@ -614,9 +614,19 @@ export default function DraftEditor({
                       </MKButton>
                     )}
                   </Stack>
-                  {partner.processingStatus && copy.partnerProcessing[partner.processingStatus] && (
+                  {partner.identityProcessing &&
+                    copy.partnerProcessing[partner.identityProcessing.status] && (
                     <MKTypography variant="body2" role="status" mb={1}>
-                      {copy.partnerProcessing[partner.processingStatus]}
+                      {copy.partnerProcessing[partner.identityProcessing.status]}
+                      {partner.identityProcessing.counts &&
+                        ` ${copy.partnerProcessingCounts(partner.identityProcessing.counts)}`}
+                      {partner.identityProcessing.reconciliation?.conflicts.length
+                        ? ` ${copy.partnerProcessingConflicts(
+                            partner.identityProcessing.reconciliation.conflicts
+                              .map((key) => partnerReviewFields
+                                .find((field) => field.key === key)?.label ?? key)
+                              .join(", "))}`
+                        : ""}
                     </MKTypography>
                   )}
                   <MKBox hidden={reviewing}>

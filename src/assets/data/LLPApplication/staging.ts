@@ -149,14 +149,30 @@ export const copy = {
   reviewUnavailable: "Go back and add a partner to upload their documents.",
   reviewNoDocuments: "No documents yet for this partner. Go back to uploads to add identity documents.",
   panFromDocument: "PAN will appear here from this partner’s identity documents.",
-  // Partner-level document-processing status (backend field pending;
-  // rendered only when the draft carries a known value).
+  // Partner-level document-processing status (backend
+  // `identityProcessing` on the draft partner; rendered only when the
+  // draft carries a known, non-empty status). "Complete" means every
+  // uploaded document finished — including any that failed, which the
+  // counts line names.
   partnerProcessing: {
     processing: "Documents processing…",
-    partial: "Some documents processed; others still need attention.",
-    complete: "Documents processed.",
-    "conflicts-pending": "Documents disagree — review the values below.",
+    partial: "Some documents processed; others still processing.",
+    complete: "All uploaded documents finished processing.",
+    "conflicts-pending": "Documents disagree — check them in the review step.",
   } as Record<string, string>,
+  partnerProcessingCounts: (counts: {
+    uploaded: number; pending: number; terminal: number; failed: number;
+  }) => {
+    const processed = `${counts.terminal} of ${counts.uploaded} uploaded ` +
+      `${counts.uploaded === 1 ? "document" : "documents"} processed`;
+    const pending = counts.pending
+      ? `, ${counts.pending} still processing` : "";
+    const failed = counts.failed
+      ? `, ${counts.failed} failed — upload a replacement` : "";
+    return `${processed}${pending}${failed}.`;
+  },
+  partnerProcessingConflicts: (labels: string) =>
+    `Documents disagree on: ${labels}.`,
   autoSaveFailed: "This partner’s details could not be saved, so the upload did not start. Check the details above and try the upload again.",
   leaveBlank: "Keep blank",
   changedSelection: "Selected document changed. Choose a current value or keep the draft value.",

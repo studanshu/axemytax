@@ -173,7 +173,32 @@ test("editor: auto-save, existing-partner upload and guards interleave safely", 
   const draftId = uuid(9);
   const record = (value: string) => ({ value, source: "manual", revision: 1 });
   const partnerA = {
-    id: "partner-a", generation: 0, processingStatus: "conflicts-pending",
+    id: "partner-a", generation: 0,
+    // Real backend shape (axemytax-api PR #10 identityProcessing).
+    identityProcessing: {
+      status: "conflicts-pending",
+      counts: { uploaded: 2, pending: 0, terminal: 2, review: 2, failed: 0, superseded: 0 },
+      documents: {
+        pan: { status: "review", sequence: 1, jobId: uuid(2), terminal: true },
+        epic: { status: "review", sequence: 1, jobId: uuid(3), terminal: true },
+        "masked-aadhaar": { status: "empty", sequence: 0, terminal: false },
+        passport: { status: "empty", sequence: 0, terminal: false },
+      },
+      reconciliation: {
+        status: "conflicts-pending",
+        conflicts: ["name"],
+        fields: {
+          name: {
+            status: "conflict",
+            candidates: [
+              { type: "pan", jobId: uuid(2), value: "Asha", decision: "tentative" },
+              { type: "epic", jobId: uuid(3), value: "Asha R", decision: null },
+            ],
+            current: { value: "Asha", source: "manual" },
+          },
+        },
+      },
+    },
     fields: { name: record("Asha"), role: record("designatedPartner") },
   };
   const partnerB = {
@@ -232,8 +257,11 @@ test("editor: auto-save, existing-partner upload and guards interleave safely", 
     </QueryClientProvider>,
   );
 
-  // Partner-level processing status renders tolerantly from the draft.
+  // Partner-level identityProcessing renders from the draft: status,
+  // counts, and the conflicted field label.
   expect(await screen.findByText(/Documents disagree/)).toBeTruthy();
+  expect(screen.getByText(/2 of 2 uploaded documents processed/)).toBeTruthy();
+  expect(screen.getByText(/Documents disagree on: Full name/)).toBeTruthy();
   expect(await screen.findByText("Partner 2")).toBeTruthy();
   await waitFor(() =>
     expect(container.querySelectorAll('input[type="file"]').length).toBe(8));

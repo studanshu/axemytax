@@ -687,11 +687,16 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   `llpDraftEdits.ts`. Verified by `tests/llp-partner-documents.test.mjs`;
   live sign-in/upload UNVERIFIED.
 - PAN is document-derived only: no manual PAN input, a retained manual
-  `panNumber` edit never enters the save PATCH, and a saved/selected
-  PAN is shown read-only. Identity acceptances for `panNumber` still
-  travel by slot identity. Enforced by `partnerFields`/`panField` in
+  `panNumber` edit never enters the save PATCH (set, restate, or
+  clear — the backend rejects any manual `panNumber` in partner
+  fields with 400, whole patch, so the strip is load-bearing), and a
+  saved/selected PAN is shown read-only. Identity acceptances for
+  `panNumber` still travel by slot identity, the only `panNumber` key
+  a save payload may carry. Enforced by `partnerFields`/`panField` in
   `src/assets/data/LLPApplication/staging.ts` and `saveDraft` in
-  `llpDraft.ts`.
+  `llpDraft.ts`; verified by the payload tests in
+  `tests/llp-partner-documents.test.mjs` and
+  `tests/llp-pr14-review-fixes.test.mjs` (restate/clear/add).
 - The signed-in homepage automatically lists the account's saved
   drafts (`GET /api/applications?limit=&cursor=`, axemytax-api PR #10
   contract) with resume, loading/empty/error states, `updatedAt`
@@ -726,12 +731,19 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   only for an empty page with no cursor. Enforced by
   `SavedDraftsList.tsx`; verified by the empty-first-page component
   test (empty page + cursor → Load more → draft reachable/resumable).
-- Partner-level processing status is consumed tolerantly until the
-  backend contract lands: a known `processingStatus`
-  (processing/partial/complete/conflicts-pending) on a draft partner
-  renders on the partner card in both steps; absent, unknown or
-  malformed values are dropped and the draft loads as before. The
-  backend does not send the field yet (axemytax-api PR #10), so this
-  is UNVERIFIED against a live backend and the projection in
-  `projectDraft` (`llpDraft.ts`) is the single place to adapt if the
-  backend chooses a different shape.
+- Partner-level processing status follows the backend contract
+  (axemytax-api PR #10): `identityProcessing` on draft GET partners[]
+  — `{status: empty|processing|partial|complete|conflicts-pending,
+  counts{uploaded,pending,terminal,review,failed,superseded},
+  documents{pan|masked-aadhaar|epic|passport:{status,sequence,
+  terminal}}, reconciliation{status,conflicts[],fields{}}}`. The
+  partner card renders status + counts (failed named, since `complete`
+  can carry failures) + conflicted field labels in both steps; `empty`
+  renders nothing (the slots already say it). Consumption is tolerant:
+  absent/unknown/malformed drops (sub-parts individually) and the
+  draft loads as before; reconciliation candidate/current identity
+  values are not projected. Enforced by `projectIdentityProcessing`
+  in `llpDraft.ts` and `DraftEditor.tsx`; verified by
+  `tests/llp-pr14-review-fixes.test.mjs` (real shape) and the
+  component test. UNVERIFIED against a live backend until PR #10 is
+  deployed.

@@ -1167,3 +1167,33 @@ one would be fabrication.
   yet (axemytax-api PR #10 sends no such field); the frontend consumes
   a known `processingStatus` tolerantly and renders nothing otherwise,
   pending backend confirmation of the field name/enum.
+
+### 2026-12-29 — Contract alignment: guessed `processingStatus` vs real `identityProcessing`; manual PAN now 400
+
+- **Finding:** the backend contract landed (axemytax-api PR #10,
+  029891d) with a different shape than the tolerant guess:
+  `identityProcessing` object on draft GET partners[] (status incl.
+  `empty`, counts, per-document summaries, reconciliation with
+  conflicted field names), and manual `panNumber` in partner fields
+  now rejects the whole patch `400` (set/restate/clear).
+- **Root cause / pattern audit:** a guessed field name is a silent
+  no-op forever — tolerant consumption hid the mismatch instead of
+  surfacing it. Audited every `processingStatus`/`panNumber` site:
+  projection, card rendering, copy, component + node tests, docs; and
+  every save-payload path (single `saveDraft` PATCH boundary; manual
+  and silent saves share it; acceptances are the only `panNumber`
+  key allowed). The existing payload strip already covered
+  restate/clear, but no test proved it — now pinned.
+- **Prevention:** align to the named contract in the same round it
+  lands; keep tolerance for absent/malformed (older backend) but test
+  with the real shape verbatim, and assert the guessed field is no
+  longer consumed. Deploy coupling: this PAN-stripping frontend must
+  be live no later than the backend that 400s manual PAN, and the
+  backend (with its Firestore index built) goes first for the list /
+  ordinary-partner upload / `identityProcessing` surfaces.
+- **Regression coverage:** `tests/llp-pr14-review-fixes.test.mjs`
+  (real-shape projection incl. degraded sub-parts and
+  candidate-value non-projection; save payload never sends
+  `panNumber` in fields across set/restate/clear/add/acceptance) and
+  the component test (status + counts + conflict label render). Live
+  backend remains UNVERIFIED until PR #10 deploys.
