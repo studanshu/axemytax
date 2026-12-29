@@ -17,7 +17,8 @@ test("lost save response reconciles committed adds and clears without repeating 
     fields: { proposedName: " Example LLP ", mainObjects: "New draft text" },
     partners: [{ id: "stable-partner-id", op: "add", fields: { role: "designatedPartner", fatherName: "" } }],
   };
-  assert.deepEqual(rebaseEdits(draft, pending), {
+  const base = { fields: { proposedName: record("Example LLP") }, partners: [] };
+  assert.deepEqual(rebaseEdits(draft, pending, base), {
     edits: { fields: { mainObjects: "New draft text" }, partners: [] },
     unavailable: false,
     reviewAgain: false,
@@ -37,7 +38,7 @@ test("reload preserves an explicit clear against a new extracted value and never
       { id: "removed-partner", op: "edit", fields: { name: "Manual value" } },
     ],
   };
-  assert.deepEqual(rebaseEdits(draft, pending), {
+  assert.deepEqual(rebaseEdits(draft, pending, draft), {
     edits: { fields: {}, partners: [{ id: "active-partner", op: "edit", fields: { name: "" } }] },
     unavailable: true,
     reviewAgain: false,
@@ -87,14 +88,15 @@ test("reload keeps manual edits and asks for fresh review of an unsaved acceptan
     }],
   };
   const draft = { fields: {}, partners: [{ id: "partner", fields: {} }] };
-  assert.deepEqual(rebaseEdits(draft, pending), {
+  const base = structuredClone(draft);
+  assert.deepEqual(rebaseEdits(draft, pending, base), {
     edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { name: "Manual alternative" } }] },
     unavailable: false, reviewAgain: true, conflicts: [],
   });
   draft.partners[0].fields.name = {
     source: "confirmed", value: "Candidate", provenance: { type: "pan", jobId: "previous-job" },
   };
-  assert.deepEqual(rebaseEdits(draft, pending), {
+  assert.deepEqual(rebaseEdits(draft, pending, base), {
     edits: { fields: {}, partners: [] },
     unavailable: false, reviewAgain: false, conflicts: [],
   });

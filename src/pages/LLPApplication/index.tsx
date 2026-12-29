@@ -16,8 +16,8 @@ import footerRoutes from "footer.routes";
 import TopLayout from "pages/utils/TopLayout";
 import { llpFormData } from "assets/data/LLPApplication";
 import { createDraft, draftIdPattern, isAuthError } from "api/llpDraft";
-import type { DraftEdits } from "api/llpDraft";
 import { emptyEdits } from "api/llpDraftEdits";
+import type { RetainedEdits } from "api/llpDraftEdits";
 import { llpDraftPath } from "api/llpStaging";
 import DraftEditor from "pages/LLPApplication/DraftEditor";
 
@@ -88,12 +88,27 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   const [error, setError] = useState("");
   // Edits live here, keyed by draft, so a hash flip away and back (guarded
   // below) restores them instead of losing them on editor unmount (B1).
-  const [editsById, setEditsById] = useState<Record<string, DraftEdits>>({});
+  // Each record also carries the base draft the edits were made against, so
+  // restoring them onto a freshly loaded revision runs the same three-way
+  // conflict check as reload instead of pairing stale edits with a fresh
+  // revision (B3). This state dies with the account (key=user.uid below),
+  // so sign-out/in and account switches never resurrect retained edits.
+  const [retainedById, setRetainedById] = useState<Record<string, RetainedEdits>>({});
   const unsavedRef = useRef(false);
   const leaveApprovedRef = useRef(false);
   const popStateAtRef = useRef(0);
   const previousHashRef = useRef(hash);
   const onUnsavedChange = useCallback((unsaved: boolean) => { unsavedRef.current = unsaved; }, []);
+  // Stable per draft id: the editor's load effect depends on it, so a new
+  // identity per render would refetch in a loop.
+  const setRetained = useCallback((update: SetStateAction<RetainedEdits>) =>
+    setRetainedById((previous) => ({
+      ...previous,
+      [id]: typeof update === "function"
+        ? (update as (value: RetainedEdits) => RetainedEdits)(
+            previous[id] ?? { edits: emptyEdits() })
+        : update,
+    })), [id]);
   const onLeaveApproved = useCallback(() => { leaveApprovedRef.current = true; }, []);
   useEffect(() => {
     function onPopState() { popStateAtRef.current = Date.now(); }
@@ -172,15 +187,8 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   }
 
   if (draftIdPattern.test(id)) {
-    const setEdits = (update: SetStateAction<DraftEdits>) =>
-      setEditsById((previous) => ({
-        ...previous,
-        [id]: typeof update === "function"
-          ? (update as (value: DraftEdits) => DraftEdits)(previous[id] ?? emptyEdits())
-          : update,
-      }));
     return <DraftEditor key={id} user={user} id={id}
-      edits={editsById[id] ?? emptyEdits()} setEdits={setEdits}
+      retained={retainedById[id] ?? { edits: emptyEdits() }} setRetained={setRetained}
       onUnsavedChange={onUnsavedChange} onLeaveApproved={onLeaveApproved}
       onClose={() => navigate(llpDraftPath)} onSignOut={onSignOut} />;
   }

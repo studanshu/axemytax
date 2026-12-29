@@ -591,10 +591,19 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   that partner's upload is unresolved; saving is blocked while any upload
   is actively sending or while removing a partner with an unresolved
   upload. Enforced by `llpDraftEdits.ts` predicates and `DraftEditor.tsx`.
-- Reload rebase is three-way (base draft the edits were made against):
-  same-field divergence and remove-vs-edit are explicit conflicts, dropped
-  from saveable edits and shown with both values, never silent overwrites.
-  Enforced by `rebaseEdits` in `llpDraftEdits.ts`.
+- Every pairing of retained/pending edits with a (re)loaded revision is
+  three-way against the base draft the edits were made against — reload,
+  close/reopen, hash flip away/back, remount, and draft switch alike.
+  Retained edits and their base travel as one record (`RetainedEdits`)
+  above the editor; same-field divergence and remove-vs-edit are explicit
+  conflicts, dropped from saveable edits and shown with both values, never
+  silent overwrites. A missing base fails closed (conflicts, not a blind
+  rebase). Retained state dies with the account, so sign-out/in and account
+  switch cannot resurrect it. Enforced by `restoreEdits`/`rebaseEdits` in
+  `llpDraftEdits.ts`, `DraftEditor.tsx` (initial load and reload), and
+  `index.tsx` (retained map keyed by draft, `Drafts` keyed by uid).
+  Verified by the B3 close/reopen + sibling-path tests in
+  `tests/llp-review-fixes.test.mjs`; live browser behavior UNVERIFIED.
 - Slot polling continues while processing is active or the last check
   failed transiently, with bounded backoff; 429 honours Retry-After;
   401/403/404 stop polling. The review step polls and offers refresh like

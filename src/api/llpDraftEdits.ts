@@ -52,8 +52,11 @@ export type RebaseConflict =
  * silently: the pending edit is dropped from the saveable set and reported
  * in `conflicts` with both values, so the next save cannot overwrite the
  * newer saved value unnoticed. A pending partner removal likewise conflicts
- * when that partner changed since `base`. Without `base` (legacy callers)
- * divergence cannot be detected and edits rebase as before.
+ * when that partner changed since `base`, or was not in `base` at all.
+ * Without `base` divergence cannot be ruled out, so rebase fails closed:
+ * every pending field edit/removal conflicts instead of pairing blindly with
+ * the fresh revision (only a genuinely new partner add, which cannot
+ * overwrite a saved value, and already-applied edits survive).
  */
 export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
   const byId = new Map(draft.partners.map((partner) => [partner.id, partner]));
@@ -67,7 +70,14 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
     fields: FieldEdits, partnerId?: string,
   ): FieldEdits {
     const kept = remainingFields(saved, fields);
-    if (!baseFields) return kept;
+    if (!baseFields) {
+      for (const [key, raw] of Object.entries(kept)) {
+        conflicts.push({ kind: "field", partnerId, key, pendingValue: raw,
+          savedValue: saved[key]?.value ?? null });
+        delete kept[key];
+      }
+      return kept;
+    }
     for (const [key, raw] of Object.entries(kept)) {
       const baseValue = baseFields[key]?.value ?? null;
       const savedValue = saved[key]?.value ?? null;
@@ -82,7 +92,10 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
   function partnerChangedSinceBase(id: string) {
     const saved = byId.get(id);
     const before = baseById.get(id);
-    if (!saved || !before) return false;
+    if (!saved) return false;
+    // No base, or the partner appeared after the base: a pending removal
+    // cannot be proven to target the partner the owner saw, so it conflicts.
+    if (!base || !before) return true;
     const keys = new Set([...Object.keys(saved.fields), ...Object.keys(before.fields)]);
     return [...keys].some((key) =>
       (saved.fields[key]?.value ?? null) !== (before.fields[key]?.value ?? null) ||
@@ -102,6 +115,8 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
     if (!saved) {
       if (change.op === "add") return [change];
       unavailable = true;
+      if (change.identityAcceptances &&
+          Object.keys(change.identityAcceptances).length) reviewAgain = true;
       return [];
     }
     const manual = { ...change.fields };
@@ -114,8 +129,11 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
         else reviewAgain = true;
       }
     }
+    // A partner absent from `base` (add already saved by a lost-response
+    // save, or appeared after the edits were made) rebases against empty
+    // base fields: equal values reconcile, differing values conflict.
     const fields = rebaseFields(
-      saved.fields, change.op === "add" ? undefined : baseById.get(change.id)?.fields,
+      saved.fields, base ? baseById.get(change.id)?.fields ?? {} : undefined,
       manual, change.id,
     );
     return Object.keys(fields).length ? [{ id: change.id, op: "edit", fields }] : [];
@@ -154,4 +172,22 @@ export function saveBlockedByUploads(edits: DraftEdits, uploads: UploadActivity)
   if (Object.values(uploads).includes("uploading")) return true;
   return edits.partners.some((change) =>
     change.op === "remove" && partnerUploadBusy(uploads, change.id));
+}
+
+/**
+ * Unsaved edits retained above the editor (B1) together with the base draft
+ * they were made against. The two travel as one record so no restore path
+ * can pair the edits with a freshly loaded revision without the base the
+ * three-way rebase needs (B3 close/reopen recurrence).
+ */
+export type RetainedEdits = { edits: DraftEdits; base?: Draft };
+
+/**
+ * Pair retained edits with a freshly loaded draft: close/reopen, hash flip
+ * away/back, remount and draft switch all restore through here, running the
+ * same three-way conflict detection as an in-editor reload. Callers adopt
+ * the fresh draft as the new base alongside the returned edits.
+ */
+export function restoreEdits(fresh: Draft, retained: RetainedEdits) {
+  return rebaseEdits(fresh, retained.edits, retained.base);
 }

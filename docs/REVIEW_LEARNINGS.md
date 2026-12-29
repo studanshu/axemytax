@@ -1050,3 +1050,43 @@ one would be fabrication.
   behavior remains UNVERIFIED (Phase 8).
 - **Open:** M5/M6 were not defined in the brief handed to the implementer,
   so they are documented here as open rather than guessed at.
+
+### 2026-12-29 — B3 recurrence: close/reopen paired stale edits with a fresh revision (draft PR #12)
+
+- **Finding (external review, verified):** B1 lifted unsaved edits above
+  the editor keyed by draft, but without the base draft they were made
+  against. Closing and reopening (or hash flip away/back, remount, draft
+  switch A→B→A) loaded a fresh revision and paired the retained edits with
+  it unchecked; Save then sent the stale value with the fresh revision,
+  overwriting a newer saved value — the exact B3 class, through the
+  restore path instead of reload.
+- **Root cause:** the three-way rebase was wired to the one surface where
+  B3 was found (`reload()`), while B1's retention created a second pairing
+  surface (initial load) that carried edits without their base. A
+  protection is only as wide as the state it travels with.
+- **Pattern audit (every edits↔revision pairing):** initial load on
+  close/reopen, hash flip, remount, draft switch — was blind, fixed via
+  `restoreEdits`; reload — already three-way, now falls back to the
+  retained base when the current draft was cleared (denied load) instead of
+  rebasing base-less; save refetch and submit receipt — clear edits and
+  adopt the fresh draft as base atomically; slot polling/refetch — never
+  touches draft or edits, pass; sign-out/in and account switch A→B→A —
+  retained state is keyed by uid and unmounts, pass; full page reload —
+  retained state is in-memory only, pass. Partner edit/remove/add aimed at
+  a partner absent from the base, and any rebase without a base, now fail
+  closed as conflicts (a genuinely new partner add and already-applied
+  edits still reconcile).
+- **Prevention:** edits and base are one retained record
+  (`RetainedEdits`); every fresh-draft adoption goes through
+  `restoreEdits` or clears edits with the new base in the same update.
+  When lifting state above a component to survive unmount, lift its
+  provenance/base with it and audit the restore path as a new write path.
+- **Regression coverage:** exact close/reopen sequence (stale edit
+  conflicts, save payload carries fresh revision without the stale value,
+  non-diverged sibling edit survives), partner divergence/remove,
+  absent-in-base edit/remove/add, missing-base fail-closed, draft-switch
+  A→B→A isolation, and wiring assertions (initial-load restore, retained
+  base fallback, uid keying, stable `setRetained` identity) in
+  `tests/llp-review-fixes.test.mjs`; the three new tests failed pre-fix.
+  Contract tests now pass an explicit base. Live browser/auth/staging
+  remains UNVERIFIED (Phase 8).

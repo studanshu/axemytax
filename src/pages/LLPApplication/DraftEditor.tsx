@@ -20,9 +20,9 @@ import { getDraft, isAuthError, LlpApiError, saveDraft, submitDraft } from "api/
 import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
 import {
   applyFieldEdit, emptyEdits, hasEdits, hasUnsavedWork, partnerUploadBusy,
-  rebaseEdits, saveBlockedByUploads, submitBlockedByUploads,
+  restoreEdits, saveBlockedByUploads, submitBlockedByUploads,
 } from "api/llpDraftEdits";
-import type { RebaseConflict, UploadActivity } from "api/llpDraftEdits";
+import type { RebaseConflict, RetainedEdits, UploadActivity } from "api/llpDraftEdits";
 import { anchorLeavesDraft, shouldBlockNavigation } from "api/llpNavigationGuard";
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 import IdentityReview from "pages/LLPApplication/IdentityReview";
@@ -75,19 +75,33 @@ function Fields({ definitions, saved, edits, suggestions, disabled, onEdit, onUn
 }
 
 export default function DraftEditor({
-  user, id, edits, setEdits, onClose, onSignOut, onUnsavedChange, onLeaveApproved,
+  user, id, retained, setRetained, onClose, onSignOut, onUnsavedChange, onLeaveApproved,
 }: {
   user: User;
   id: string;
-  /** Lifted to the parent so a hash flip away and back restores edits (B1). */
-  edits: DraftEdits;
-  setEdits: Dispatch<SetStateAction<DraftEdits>>;
+  /**
+   * Lifted to the parent so a hash flip away and back restores edits (B1),
+   * together with the base draft they were made against so restoring them
+   * onto a fresh revision conflict-checks instead of overwriting (B3).
+   */
+  retained: RetainedEdits;
+  setRetained: Dispatch<SetStateAction<RetainedEdits>>;
   onClose: () => void;
   onSignOut: () => void;
   onUnsavedChange: (unsaved: boolean) => void;
   onLeaveApproved: () => void;
 }) {
   const queryClient = useQueryClient();
+  const edits = retained.edits;
+  const setEdits = useCallback((update: SetStateAction<DraftEdits>) =>
+    setRetained((previous) => ({
+      ...previous,
+      edits: typeof update === "function"
+        ? (update as (value: DraftEdits) => DraftEdits)(previous.edits)
+        : update,
+    })), [setRetained]);
+  const retainedRef = useRef(retained);
+  retainedRef.current = retained;
   const [draft, setDraft] = useState<Draft>();
   const [step, setStep] = useState<"uploads" | "review">("uploads");
   const reviewing = step === "review";
@@ -122,10 +136,37 @@ export default function DraftEditor({
 
   useEffect(() => {
     let active = true;
+    // Base captured before the fetch: edits typed while it is in flight were
+    // still made against that base, so the restore below three-way checks
+    // the latest retained edits against it.
+    const baseAtLoad = retainedRef.current.base;
     setAction("load");
     setError("");
     getDraft(user, id).then(
-      (data) => { if (active) setDraft(data); },
+      (data) => {
+        if (!active) return;
+        if (data.status === "submitted") {
+          setDraft(data);
+          setRetained({ edits: emptyEdits(), base: data });
+          return;
+        }
+        // Close/reopen, hash flip, remount and draft switch all land here:
+        // retained edits pair with the fresh revision only through the same
+        // three-way rebase reload() runs, conflicts surfaced and dropped
+        // from the saveable set (B3).
+        const restored = restoreEdits(data, {
+          edits: retainedRef.current.edits, base: baseAtLoad,
+        });
+        setDraft(data);
+        setRetained({ edits: restored.edits, base: data });
+        if (restored.conflicts.length) {
+          setConflicts((previous) => [...previous, ...restored.conflicts.filter(
+            (conflict) => !previous.some(
+              (seen) => JSON.stringify(seen) === JSON.stringify(conflict)))]);
+        }
+        if (restored.unavailable) setError(copy.unavailablePartner);
+        else if (restored.reviewAgain) setMessage(copy.reviewAgain);
+      },
       (failure) => {
         if (!active) return;
         if (isAuthError(failure)) { setReauth(true); setError(copy.sessionExpired); }
@@ -134,7 +175,7 @@ export default function DraftEditor({
       },
     ).finally(() => { if (active) setAction(undefined); });
     return () => { active = false; };
-  }, [id, user]);
+  }, [id, setRetained, user]);
 
   // One unsaved-work predicate guards tab close, in-app links, Back and the
   // close/sign-out buttons (B1). A sentinel history entry with the same URL
@@ -214,13 +255,16 @@ export default function DraftEditor({
       const latest = await getDraft(user, id);
       if (latest.status === "submitted") {
         setDraft(latest);
-        setEdits(emptyEdits());
+        setRetained({ edits: emptyEdits(), base: latest });
         setNeedsReload(false);
         return;
       }
-      const rebased = rebaseEdits(latest, edits, draft);
+      // Fall back to the retained base when the current draft was cleared
+      // (denied load): rebasing without a base would pair stale edits with
+      // the fresh revision unchecked.
+      const rebased = restoreEdits(latest, { edits, base: draft ?? retained.base });
       setDraft(latest);
-      setEdits(rebased.edits);
+      setRetained({ edits: rebased.edits, base: latest });
       setConflicts(rebased.conflicts);
       setError(rebased.unavailable ? copy.unavailablePartner : "");
       await queryClient.invalidateQueries({ queryKey: ["llp-slot", user.uid, id] });
@@ -261,8 +305,9 @@ export default function DraftEditor({
     try {
       await saveDraft(user, draft, edits);
       saved = true;
-      setDraft(await getDraft(user, id));
-      setEdits(emptyEdits());
+      const fresh = await getDraft(user, id);
+      setDraft(fresh);
+      setRetained({ edits: emptyEdits(), base: fresh });
       setConflicts([]);
       setMessage(copy.saved);
     } catch (failure) {
@@ -297,7 +342,9 @@ export default function DraftEditor({
     setSubmissionProblems(undefined);
     try {
       const receipt = await submitDraft(user, draft);
-      setDraft({ ...draft, ...receipt });
+      const submitted = { ...draft, ...receipt };
+      setDraft(submitted);
+      setRetained({ edits: emptyEdits(), base: submitted });
     } catch (failure) {
       const apiError = failure instanceof LlpApiError ? failure : undefined;
       if (isAuthError(failure)) {
