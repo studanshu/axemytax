@@ -523,3 +523,33 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   Its hostname is derived from the registered staging project number,
   service name, and region. Deployed routing and token forwarding
   are UNVERIFIED until the end-to-end staging pass.
+
+## Phase 4 LLP staging form
+
+- The LLP route, navigation links and browser auth are opt-in. The manual
+  staging build command requires a Vercel Preview target and uses the
+  same-origin Phase 1 API rewrite. The staging build omits GA and the
+  marketing icon kit script. Enforced by `vercel.staging.json`,
+  `src/api/llpStaging.ts`, the route registry and both site entry points.
+  Deployed environment isolation is UNVERIFIED until Phase 8.
+- Opening an LLP link issues an owner-only GET. Creating a draft is an
+  explicit action with a stable UUID through retries. The pending UUID
+  is kept in browser storage scoped to the signed-in user. The
+  browser URL carries the UUID in its fragment. Draft values and file
+  bytes stay in live form state until sent to the backend. The browser SDK
+  manages Google session persistence. Enforced by
+  `src/pages/LLPApplication/index.tsx` and `src/api/llpDraft.ts`.
+  Browser close and cross-account behavior are UNVERIFIED until Phase 8.
+- Saves include only edited fields and partner operations with the
+  displayed revision. An explicit blank is sent as null. On a conflict
+  or an uncertain save, reload the canonical draft, keep unapplied edits
+  and require the owner to save again. A committed partner add is
+  recognized by its UUID. Enforced by `DraftEditor.tsx`,
+  `src/api/llpDraftEdits.ts` and the backend Phase 2 contract.
+  Live conflict recovery is UNVERIFIED until Phase 8.
+- Identity uploads are tied to saved designated partners and their slot
+  sequence. Same-file retries retain the job UUID and original sequence.
+  Status GETs never advance processing or replace in-progress form values.
+  The browser keeps only slot status metadata from status responses.
+  Enforced by `IdentityUpload.tsx` and `src/api/llpDraft.ts`.
+  Live upload and polling are UNVERIFIED until Phase 8.

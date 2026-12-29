@@ -968,3 +968,33 @@ one would be fabrication.
   DocumentCore/staging contact after the 429 hard stop; staging
   seed phase0-007 completion remains unverified (gate 10
   partial).
+
+### 2026-12-28 — Upload attestation and save controls must bind to their inputs (Phase 4)
+
+- **Finding:** Selecting a different Aadhaar file could carry over the
+  first file's masking confirmation. The shared input wrapper styled
+  disabled controls, but did not pass `disabled` to the underlying input.
+- **Category:** state machine | atomicity/crash | negative testing
+- **Root cause:** UI flags outlived the file they described, or affected
+  appearance without disabling keyboard editing during a write.
+- **Pattern audit:** All four slots use one file chooser. The draft
+  editor uses the same input wrapper for text, dates and role selection.
+  An uncertain upload keeps a single captured file, sequence and job ID.
+- **Prevention:** Selecting a file clears confirmation. The wrapper now
+  forwards disabled and error state to MUI. An upload response must echo
+  the attempted job ID and the next slot sequence. Draft-create recovery
+  stores only a pending UUID scoped to the signed-in user.
+- **Regression coverage:** The Phase 4 contract suite covers the upload
+  receipt and save recovery. Phase 8 browser checks include replacing a
+  confirmed file and attempting keyboard edits mid-save.
+
+### 2026-12-28 — The staging navbar still needs analytics context (Phase 4)
+
+- **Finding:** Omitting the analytics provider broke the navbar's
+  interaction hooks and prevented the staging form from rendering.
+- **Prevention:** Keep the provider and omit its tracking ID on staging.
+  Mount the route event tracker only in the main site build.
+- **Regression probe:** Rendered the actual app and LLP route in Chromium
+  with local auth and API fixtures. The navbar, saved draft and all four
+  upload slot states rendered. Live Google Sign-In and backend verification
+  remain in Phase 8.

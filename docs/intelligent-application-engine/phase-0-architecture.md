@@ -917,10 +917,11 @@ document-core-react, any real document or real client data.
   org, SDK from published package. Accept: crash-point matrix executed
   against staging; duplicate/outcome-unknown probes; no fresh-key path
   exists in code.
-- **Phase 4 — Partner form + upload UX**: custom MK* form, per-slot
-  upload, status polling from backend, conflict review UI.
-  Accept: browser-close/resume exercised; manual/confirmed/cleared
-  preservation visible and tested end-to-end.
+- **Phase 4 — Partner form + upload UX**: for the minimal staging POC,
+  use the [Phase 4 form handoff](phase-4-staging-form.md) with staging Google
+  Sign-In, durable explicit save, per-partner upload slots and read-only
+  status polling. Review decisions are Phase 5 and deployed acceptance is
+  Phase 8 under the backend README's minimal staging scope.
 - **Phase 5 — Review/collections surfaces**: document-core-react after
   the broaden-peers PR + CI leg; manual-review branch wired.
   Accept: CRA build + browser exercised; awaiting-manual-review stops
