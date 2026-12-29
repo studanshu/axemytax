@@ -987,3 +987,14 @@ one would be fabrication.
 - **Regression coverage:** The Phase 4 contract suite covers the upload
   receipt and save recovery. Phase 8 browser checks include replacing a
   confirmed file and attempting keyboard edits mid-save.
+
+### 2026-12-28 — The staging navbar still needs analytics context (Phase 4)
+
+- **Finding:** Omitting the analytics provider broke the navbar's
+  interaction hooks and prevented the staging form from rendering.
+- **Prevention:** Keep the provider and omit its tracking ID on staging.
+  Mount the route event tracker only in the main site build.
+- **Regression probe:** Rendered the actual app and LLP route in Chromium
+  with local auth and API fixtures. The navbar, saved draft and all four
+  upload slot states rendered. Live Google Sign-In and backend verification
+  remain in Phase 8.

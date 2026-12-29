@@ -176,7 +176,10 @@ export default function LLPApplication() {
     <>
       <TopLayout />
       <Container component="main" maxWidth="md" sx={{ pt: { xs: 14, md: 16 }, pb: 8 }}>
-        <MKTypography component="h1" variant="h2" mb={2}>{copy.title}</MKTypography>
+        <MKTypography component="h1" variant="h2" mb={2}
+          sx={{ fontSize: { xs: "2rem", md: "3.25rem" }, lineHeight: 1.15 }}>
+          {copy.title}
+        </MKTypography>
         {error && <MKTypography color="error" variant="body2" role="alert" mb={1}>{error}</MKTypography>}
         {loading && <MKTypography role="status">{copy.loading}</MKTypography>}
         {auth && user && <Drafts key={user.uid} user={user} auth={auth} onSignOut={logout} />}

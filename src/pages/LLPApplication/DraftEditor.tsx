@@ -235,7 +235,9 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                       {copy.remove}
                     </MKButton>
                   </Stack>
-                  <MKInput fullWidth select sx={{ mb: 2 }} label={copy.role} value={role}
+                  <MKInput fullWidth select
+                    sx={{ mb: 2, "& .MuiSelect-select": { minHeight: 52 } }}
+                    label={copy.role} value={role}
                     InputLabelProps={{ shrink: true }}
                     disabled={disabled} onChange={(event) => update("role", event.target.value)}>
                     <MenuItem value="">{copy.noRole}</MenuItem>

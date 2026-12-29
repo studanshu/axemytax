@@ -82,22 +82,15 @@ export default function App() {
   return (
     <ThemeProvider theme={theme}>
       <QueryClientProvider client={queryClient}>
-        {llpStagingEnabled ? (
-          <>
-            <CssBaseline />
-            <AppRoutes />
-          </>
-        ) : (
-          <AnalyticsProvider
-            trackingId={process.env.REACT_APP_GA_TRACKING_ID}
-            debug={process.env.NODE_ENV === "development"}
-          >
-            <EventTrackingProvider>
-              <CssBaseline />
-              <AppRoutes />
-            </EventTrackingProvider>
-          </AnalyticsProvider>
-        )}
+        <AnalyticsProvider
+          trackingId={llpStagingEnabled ? undefined : process.env.REACT_APP_GA_TRACKING_ID}
+          debug={!llpStagingEnabled && process.env.NODE_ENV === "development"}
+        >
+          <CssBaseline />
+          {llpStagingEnabled ? <AppRoutes /> : (
+            <EventTrackingProvider><AppRoutes /></EventTrackingProvider>
+          )}
+        </AnalyticsProvider>
       </QueryClientProvider>
     </ThemeProvider>
   );
