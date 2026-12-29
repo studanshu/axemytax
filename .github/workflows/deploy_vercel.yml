@@ -23,3 +23,25 @@ jobs:
         with:
           node-version: '24'
       - run: node --test tests/*.test.mjs tests/*.test.cjs
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      # No lockfile is tracked (package-lock.json is gitignored), so this
+      # installs within package.json ranges; .npmrc reads GITHUB_TOKEN for
+      # the @studanshu GitHub Packages registry. A tracked lockfile would
+      # make this reproducible — that decision is left to the repo owner.
+      - run: npm install --no-audit --no-fund
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: CI=false npm run build

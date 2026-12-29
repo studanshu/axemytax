@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode, SetStateAction } from "react";
 import type { FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { getApps, initializeApp } from "firebase/app";
@@ -14,11 +15,45 @@ import DefaultFooter from "examples/Footers/DefaultFooter";
 import footerRoutes from "footer.routes";
 import TopLayout from "pages/utils/TopLayout";
 import { llpFormData } from "assets/data/LLPApplication";
-import { createDraft, draftIdPattern } from "api/llpDraft";
+import { createDraft, draftIdPattern, isAuthError } from "api/llpDraft";
+import type { DraftEdits } from "api/llpDraft";
+import { emptyEdits } from "api/llpDraftEdits";
 import { llpDraftPath } from "api/llpStaging";
 import DraftEditor from "pages/LLPApplication/DraftEditor";
 
 const { copy } = llpFormData;
+
+const pendingDraftKey = (uid: string) => `llp:pending-draft:${uid}`;
+
+/** The pending-create marker must not survive sign-out on a shared browser (M4). */
+function clearPendingDraft(uid: string) {
+  try {
+    window.localStorage.removeItem(pendingDraftKey(uid));
+  } catch {
+    // Storage unavailable: nothing persisted to clear.
+  }
+}
+
+/** A render fault shows a recoverable fallback instead of a white screen (M3). */
+class DraftErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  override render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <Stack spacing={2} alignItems="flex-start">
+        <MKTypography color="error" variant="body2" role="alert">{copy.renderFailed}</MKTypography>
+        <MKButton color="info" variant="outlined" onClick={() => window.location.reload()}>
+          {copy.reloadPage}
+        </MKButton>
+      </Stack>
+    );
+  }
+}
 
 function getStagingAuth() {
   const apiKey = process.env.REACT_APP_LLP_FIREBASE_API_KEY;
@@ -39,7 +74,7 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   const { hash } = useLocation();
   const id = hash.slice(1);
   const [choice, setChoice] = useState("");
-  const pendingKey = `llp:pending-draft:${user.uid}`;
+  const pendingKey = pendingDraftKey(user.uid);
   const [pendingId, setPendingId] = useState(() => {
     try {
       const stored = window.localStorage.getItem(pendingKey);
@@ -51,6 +86,44 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   });
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  // Edits live here, keyed by draft, so a hash flip away and back (guarded
+  // below) restores them instead of losing them on editor unmount (B1).
+  const [editsById, setEditsById] = useState<Record<string, DraftEdits>>({});
+  const unsavedRef = useRef(false);
+  const leaveApprovedRef = useRef(false);
+  const popStateAtRef = useRef(0);
+  const previousHashRef = useRef(hash);
+  const onUnsavedChange = useCallback((unsaved: boolean) => { unsavedRef.current = unsaved; }, []);
+  const onLeaveApproved = useCallback(() => { leaveApprovedRef.current = true; }, []);
+  useEffect(() => {
+    function onPopState() { popStateAtRef.current = Date.now(); }
+    function onHashChange() {
+      const previous = previousHashRef.current;
+      if (leaveApprovedRef.current) {
+        leaveApprovedRef.current = false;
+        previousHashRef.current = window.location.hash;
+        return;
+      }
+      // Back/Forward is already guarded by the editor's sentinel entry.
+      if (Date.now() - popStateAtRef.current < 100) {
+        previousHashRef.current = window.location.hash;
+        return;
+      }
+      if (unsavedRef.current && window.location.hash !== previous &&
+          draftIdPattern.test(previous.slice(1)) &&
+          !window.confirm(copy.leaveDraft)) {
+        window.location.hash = previous;
+        return;
+      }
+      previousHashRef.current = window.location.hash;
+    }
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", onHashChange);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", onHashChange);
+    };
+  }, []);
 
   const open = (draftId: string) => navigate(`${llpDraftPath}#${draftId}`);
 
@@ -77,8 +150,8 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
           // Replaying the same ID remains safe if the marker could not be removed.
         }
       }
-    } catch {
-      setError(copy.createFailed);
+    } catch (failure) {
+      setError(isAuthError(failure) ? copy.sessionExpired : copy.createFailed);
     } finally {
       setCreating(false);
     }
@@ -99,7 +172,16 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   }
 
   if (draftIdPattern.test(id)) {
+    const setEdits = (update: SetStateAction<DraftEdits>) =>
+      setEditsById((previous) => ({
+        ...previous,
+        [id]: typeof update === "function"
+          ? (update as (value: DraftEdits) => DraftEdits)(previous[id] ?? emptyEdits())
+          : update,
+      }));
     return <DraftEditor key={id} user={user} id={id}
+      edits={editsById[id] ?? emptyEdits()} setEdits={setEdits}
+      onUnsavedChange={onUnsavedChange} onLeaveApproved={onLeaveApproved}
       onClose={() => navigate(llpDraftPath)} onSignOut={onSignOut} />;
   }
 
@@ -138,7 +220,10 @@ export default function LLPApplication() {
       const instance = getStagingAuth();
       if (instance) {
         setAuth(instance);
+        let previousUid: string | undefined;
         return onAuthStateChanged(instance, (nextUser) => {
+          if (!nextUser && previousUid) clearPendingDraft(previousUid);
+          previousUid = nextUser?.uid;
           setUser(nextUser);
           setLoading(false);
         });
@@ -169,6 +254,7 @@ export default function LLPApplication() {
   function logout() {
     if (!auth) return;
     setError("");
+    if (user) clearPendingDraft(user.uid);
     void signOut(auth).catch(() => setError(copy.signOutFailed));
   }
 
@@ -182,7 +268,11 @@ export default function LLPApplication() {
         </MKTypography>
         {error && <MKTypography color="error" variant="body2" role="alert" mb={1}>{error}</MKTypography>}
         {loading && <MKTypography role="status">{copy.loading}</MKTypography>}
-        {auth && user && <Drafts key={user.uid} user={user} auth={auth} onSignOut={logout} />}
+        {auth && user && (
+          <DraftErrorBoundary>
+            <Drafts key={user.uid} user={user} auth={auth} onSignOut={logout} />
+          </DraftErrorBoundary>
+        )}
         {auth && !user && !loading && (
           <Stack spacing={2} alignItems="flex-start">
             <MKTypography variant="body2">{copy.account}</MKTypography>

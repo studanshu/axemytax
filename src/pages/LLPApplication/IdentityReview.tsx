@@ -8,12 +8,11 @@ import Stack from "@mui/material/Stack";
 import MKBox from "components/MKBox";
 import MKButton from "components/MKButton";
 import MKTypography from "components/MKTypography";
-import { getSlot, llpSlotQueryKey } from "api/llpDraft";
+import { activeSlotStatuses, getSlot, isAuthError, LlpApiError, llpSlotQueryKey, slotPollIntervalMs } from "api/llpDraft";
 import type { FieldEdits, FieldRecords, IdentityChoice, IdentityChoices } from "api/llpDraft";
 import { llpFormData } from "assets/data/LLPApplication";
 
 const { copy, partnerFields, identitySlots } = llpFormData;
-const activeStatuses = new Set(["queued", "uploaded", "processing", "awaiting-agent"]);
 
 export default function IdentityReview({
   user, draftId, partnerId, saved, manual, selected, revision, disabled, onSelect, onUndo, onReload,
@@ -37,16 +36,30 @@ export default function IdentityReview({
       return {
         queryKey: llpSlotQueryKey(user.uid, slot),
         queryFn: ({ signal }: { signal: AbortSignal }) => getSlot(user, slot, signal),
-        enabled: false,
+        // Review polls like uploads (B4): a document finishing or a transient
+        // failure must not strand this screen on stale suggestions.
         gcTime: 0,
+        retry: false,
+        refetchOnWindowFocus: false,
+        refetchInterval: (query: { state: {
+          data?: { status: string }; fetchFailureCount: number;
+          error: unknown; dataUpdateCount: number;
+        } }) => slotPollIntervalMs({
+          status: query.state.data?.status,
+          failureCount: query.state.fetchFailureCount,
+          errorStatus: query.state.error instanceof LlpApiError ? query.state.error.status : undefined,
+          retryAfter: query.state.error instanceof LlpApiError
+            ? query.state.error.retryAfterSeconds : undefined,
+          attempts: query.state.dataUpdateCount + query.state.fetchFailureCount,
+        }),
       };
     }),
   });
-  const statuses = queries.map((query) => query.isError ? undefined : query.data);
+  const statuses = queries.map((query) => query.data);
   const stale = statuses.some((status) => status?.status === "review" &&
     (status.applicationRevision ?? revision) > revision);
   const loading = queries.some((query) => query.isPending && query.isFetching);
-  const processing = statuses.some((status) => activeStatuses.has(status?.status ?? ""));
+  const processing = statuses.some((status) => activeSlotStatuses.has(status?.status ?? ""));
   const rows = partnerFields.flatMap(({ key, label }) => {
     const options = identitySlots.flatMap(({ type, label: document }, index) => {
       const status = statuses[index];
@@ -71,7 +84,24 @@ export default function IdentityReview({
       {loading && <MKTypography variant="body2" role="status">{copy.loading}</MKTypography>}
       {processing && <MKTypography variant="body2" role="status">{copy.reviewProcessing}</MKTypography>}
       {queries.some((query) => query.isError) && (
-        <MKTypography variant="body2" color="error" role="status">{copy.statusFailed}</MKTypography>
+        <MKBox>
+          <MKTypography variant="body2" color="error" role="status">
+            {queries.some((query) => isAuthError(query.error)) ? copy.sessionExpired
+              : queries.some((query) => query.data) ? copy.statusStale : copy.statusFailed}
+          </MKTypography>
+          <MKButton type="button" color="info" variant="text" size="small"
+            disabled={queries.some((query) => query.isFetching)}
+            onClick={() => queries.forEach((query) => { void query.refetch(); })}>
+            {copy.refreshStatus}
+          </MKButton>
+        </MKBox>
+      )}
+      {!queries.some((query) => query.isError) && processing && (
+        <MKButton type="button" color="info" variant="text" size="small"
+          disabled={queries.some((query) => query.isFetching)}
+          onClick={() => queries.forEach((query) => { void query.refetch(); })}>
+          {copy.refreshStatus}
+        </MKButton>
       )}
       {!rows.length && !processing && !loading && <MKTypography variant="body2">{copy.noSuggestions}</MKTypography>}
       {rows.map(({ key, label, options }) => {
@@ -109,7 +139,7 @@ export default function IdentityReview({
               <FormControlLabel value="current" disabled={disabled} control={<Radio />}
                 label={current ? copy.reviewSavedValue(current) : copy.leaveBlank} />
               {options.map((option) => (
-                <FormControlLabel key={option.type} value={option.type} disabled={disabled || stale}
+                <FormControlLabel key={option.type} value={option.type} disabled={disabled || stale || queries.some((query) => query.isError)}
                   control={<Radio />}
                   label={(
                     <MKBox py={0.5} sx={{ overflowWrap: "anywhere" }}>

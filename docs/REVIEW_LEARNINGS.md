@@ -1016,3 +1016,37 @@ one would be fabrication.
   omit it from the save payload while a document choice is selected.
   Reload discards the manual alternative only when it finds the same
   confirmation saved. The draft contract regression covers both outcomes.
+
+### 2026-12-29 — Phases 1–7 frontend review: guards covered one surface each (draft PR)
+
+- **Findings (all verified in code before fixing):** B1 unsaved edits lost
+  on SPA navigation/Back (only `beforeunload` + button confirm existed);
+  B2 upload state local to the slot, racing save/submit/remove; B3 reload
+  rebase had no base, silently overwriting newer saved values and pending
+  removes; B4 polling was success-only inside a 10-minute window and the
+  review step never refreshed; M1 a no-op edit restating a confirmed value
+  was kept as "manual", downgrading provenance; M3 draft response
+  validation was shallow enough to white-screen on nested access and
+  unknown submission problems were dropped; M4 401/403 stranded the user
+  and the pending-draft marker survived sign-out; M2 CI never built the
+  frontend — and the production build was in fact broken on `main`
+  (`Object.hasOwn` vs the ES2020 lib), undetected.
+- **Root cause:** each protection was implemented on the one surface where
+  it was first needed (tab close, slot component, happy-path reload,
+  success polling) instead of as a shared predicate/registry/policy.
+- **Pattern audit / prevention:** single unsaved-work predicate for every
+  exit path; upload registry lifted to the editor with explicit
+  save/submit/remove decisions; three-way rebase with conflicts surfaced;
+  one bounded poll policy shared by upload and review; no-op edits dropped
+  at edit time, rebase and payload; bounded response projections plus an
+  error boundary; auth errors mapped to re-sign-in with marker clearing;
+  CI now installs and builds. Lockfile decision left open:
+  `package-lock.json` stays gitignored, so CI installs within semver
+  ranges until the owner decides to track a lockfile.
+- **Regression coverage:** `tests/llp-review-fixes.test.mjs` (B1–B4, M1,
+  M3, M4 decision tables, projections and wiring assertions); existing
+  contract expectations updated for `conflicts: []` and for M1 dropping an
+  explicit clear of an already-blank field. Live browser/auth/staging
+  behavior remains UNVERIFIED (Phase 8).
+- **Open:** M5/M6 were not defined in the brief handed to the implementer,
+  so they are documented here as open rather than guessed at.
