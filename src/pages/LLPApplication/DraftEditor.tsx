@@ -17,17 +17,18 @@ import MKTypography from "components/MKTypography";
 import type { LlpField } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
 import { getDraft, isAuthError, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
-import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
+import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, IdentityProcessing, PartnerEdit, SubmissionProblems } from "api/llpDraft";
 import {
-  applyFieldEdit, emptyEdits, hasEdits, hasUnsavedWork, partnerUploadBusy,
-  restoreEdits, saveBlockedByUploads, submitBlockedByUploads,
+  applyFieldEdit, createSaveUploadCoordinator, emptyEdits, ensurePartnerSavedBeforeUpload,
+  hasEdits, hasUnsavedWork, partnerUploadBusy, restoreEdits,
+  saveBlockedByUploads, submitBlockedByUploads,
 } from "api/llpDraftEdits";
 import type { RebaseConflict, RetainedEdits, UploadActivity } from "api/llpDraftEdits";
 import { anchorLeavesDraft, shouldBlockNavigation } from "api/llpNavigationGuard";
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 import IdentityReview from "pages/LLPApplication/IdentityReview";
 
-const { copy, businessFields, partnerFields, identitySlots } = llpFormData;
+const { copy, businessFields, partnerFields, partnerReviewFields, panField, identitySlots } = llpFormData;
 
 function Fields({ definitions, saved, edits, suggestions, disabled, onEdit, onUndo }: {
   definitions: LlpField[];
@@ -118,12 +119,19 @@ export default function DraftEditor({
   const [error, setError] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
   const [uploads, setUploads] = useState<UploadActivity>({});
+  // Latest-state refs for the silent save-before-upload path, which runs
+  // from slot components whose closures may predate the latest edits.
+  const draftRef = useRef<Draft | undefined>(undefined);
+  const needsReloadRef = useRef(false);
+  const coordinatorRef = useRef(createSaveUploadCoordinator());
   const [conflicts, setConflicts] = useState<RebaseConflict[]>([]);
   const [reauth, setReauth] = useState(false);
   const dirty = hasEdits(edits);
   const unsaved = hasUnsavedWork(edits, uploads);
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
+  draftRef.current = draft;
+  needsReloadRef.current = needsReload;
   const onActivityChange = useCallback((key: string, activity: UploadActivity[string] | undefined) => {
     setUploads((previous) => {
       if (previous[key] === activity) return previous;
@@ -280,36 +288,44 @@ export default function DraftEditor({
     }
   }
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (!draft || draft.status !== "draft" || action || !dirty || needsReload) return;
-    if (saveBlockedByUploads(edits, uploads)) { setError(copy.uploadBlocksSave); return; }
-    if (edits.partners.length > 50) {
+  /**
+   * One save implementation for the Save button and the silent
+   * save-before-first-upload. Returns whether the edits are now saved;
+   * failures surface in the editor error area either way (a silent save
+   * must never fail silently). On success the fresh draft is adopted as
+   * the new retained base with edits cleared, exactly as a manual save,
+   * so the B1/B3 retained-edits protections are unchanged.
+   */
+  async function performSave(snapshot: DraftEdits, silent: boolean): Promise<boolean> {
+    const current = draftRef.current;
+    if (!current || current.status !== "draft" || needsReloadRef.current) return false;
+    if (snapshot.partners.length > 50) {
       setError(copy.patchTooLarge);
-      return;
+      return false;
     }
     const invalidCapital = [
-      edits.fields.totalCapitalContribution,
-      ...edits.partners.flatMap((partner) => partner.op === "remove" ? [] : [partner.fields.capitalContribution]),
+      snapshot.fields.totalCapitalContribution,
+      ...snapshot.partners.flatMap((partner) => partner.op === "remove" ? [] : [partner.fields.capitalContribution]),
     ].some((value) => Boolean(value?.trim()) && !/^\d{1,15}(\.\d{1,2})?$/.test(value!.trim()));
     if (invalidCapital) {
       setError(copy.capitalFormat);
-      return;
+      return false;
     }
-
     setAction("save");
     setMessage("");
     setError("");
     setSubmissionProblems(undefined);
     let saved = false;
     try {
-      await saveDraft(user, draft, edits);
+      await saveDraft(user, current, snapshot);
       saved = true;
       const fresh = await getDraft(user, id);
+      draftRef.current = fresh;
       setDraft(fresh);
       setRetained({ edits: emptyEdits(), base: fresh });
       setConflicts([]);
-      setMessage(copy.saved);
+      if (!silent) setMessage(copy.saved);
+      return true;
     } catch (failure) {
       const code = failure instanceof LlpApiError ? failure.code : "";
       const rejected = code === "invalid_draft_patch" || code === "draft_patch_too_large";
@@ -318,7 +334,7 @@ export default function DraftEditor({
       if (isAuthError(failure)) {
         setReauth(true);
         setError(copy.sessionExpired);
-        return;
+        return false;
       }
       setNeedsReload(!rejected);
       setError(
@@ -327,10 +343,70 @@ export default function DraftEditor({
         failure instanceof LlpApiError && failure.status === 409 ? copy.saveConflict :
         missing ? (saved ? copy.denied : copy.saveConflict) : copy.saveFailed
       );
+      return false;
     } finally {
       setAction(undefined);
     }
   }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!draft || draft.status !== "draft" || action || !dirty || needsReload) return;
+    if (saveBlockedByUploads(edits, uploads)) { setError(copy.uploadBlocksSave); return; }
+    // Snapshot inside the coordinator task: if this save queues behind
+    // a sending PUT, edits typed while it waits are included instead
+    // of being cleared by the save's adoption of the fresh draft.
+    await coordinatorRef.current.runSave(
+      () => performSave(retainedRef.current.edits, false));
+  }
+
+  /**
+   * Silent save before a partner's first upload. The upload section is
+   * visible on every partner card, but the backend only accepts documents
+   * for a saved partner, so an unsaved (just-added) partner's details —
+   * with the rest of the current edits, through the same save path and
+   * retained-base adoption as the Save button — are saved invisibly
+   * first. Concurrent slot uploads join one save via the coordinator;
+   * an upload already sending for another partner finishes first, and
+   * one clicked during the save queues behind it (B2: never save
+   * mid-PUT, never PUT mid-save). Resolves false, with the error
+   * surfaced, when the save
+   * fails or the partner is no longer in the draft, so the slot aborts
+   * instead of uploading against an unknown partner.
+   */
+  const ensurePartnerSaved = useCallback(async (partnerId: string): Promise<boolean> => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const savedIds = draftRef.current?.partners.map((partner) => partner.id) ?? [];
+      const ready = await ensurePartnerSavedBeforeUpload({
+        partnerId,
+        savedPartnerIds: savedIds,
+        save: async () => {
+          if (!hasEdits(retainedRef.current.edits)) return false;
+          // The coordinator queues this save behind any PUT already
+          // sending (never save mid-PUT, B2) and queues later upload
+          // executions behind it, so an existing partner's upload
+          // clicked during this auto-save waits instead of racing it.
+          return coordinatorRef.current.runSave(
+            () => performSave(retainedRef.current.edits, true));
+        },
+      });
+      if (draftRef.current?.partners.some((partner) => partner.id === partnerId)) return true;
+      if (!ready) break;
+      // The joined save predated this partner (e.g. a manual save was in
+      // flight); loop to save the current edits, unless the partner was
+      // removed meanwhile.
+      const pending = retainedRef.current.edits.partners
+        .some((change) => change.id === partnerId && change.op === "add");
+      if (!pending) break;
+    }
+    if (!draftRef.current?.partners.some((partner) => partner.id === partnerId)) {
+      setError((previous) => previous || copy.autoSaveFailed);
+      return false;
+    }
+    return true;
+    // performSave reads only refs and stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, user]);
 
   async function submit() {
     setConfirming(false);
@@ -428,14 +504,22 @@ export default function DraftEditor({
   const readOnly = draft.status !== "draft";
   const disabled = readOnly || Boolean(action);
   const pending = new Map(edits.partners.map((change) => [change.id, change]));
-  const partners: { id: string; fields: FieldRecords }[] = [
+  // A pending add whose partner is already in the saved draft (the
+  // silent save just landed it, edits not yet cleared in this render)
+  // must not render a second card for the same partner: duplicate keys
+  // remount the card's upload slots and drop their preparing activity
+  // from the registry, dropping the guards mid-upload.
+  const draftPartnerIds = new Set(draft.partners.map((partner) => partner.id));
+  const partners: { id: string; fields: FieldRecords; identityProcessing?: IdentityProcessing }[] = [
     ...draft.partners.filter((partner) => pending.get(partner.id)?.op !== "remove"),
-    ...edits.partners.flatMap((change) => change.op === "add" ? [{ id: change.id, fields: {} }] : []),
+    ...edits.partners.flatMap((change) =>
+      change.op === "add" && !draftPartnerIds.has(change.id) ? [{ id: change.id, fields: {} }] : []),
   ];
   const missingBusiness = businessFields.filter(({ key }) => submissionProblems?.missingFields.includes(key));
   const incompletePartners = submissionProblems?.incompletePartners.flatMap(({ id, missingFields }) => {
     const index = partners.findIndex((partner) => partner.id === id);
-    const labels = partnerFields.filter(({ key }) => missingFields.includes(key)).map(({ label }) => label);
+    const labels = [...partnerFields, panField]
+      .filter(({ key }) => missingFields.includes(key)).map(({ label }) => label);
     if (missingFields.includes("role")) labels.unshift(copy.role);
     return index < 0 ? [] : [{ id, label: `${copy.partner(index)} — ${labels.join(", ") || copy.submission.unknownProblems}` }];
   });
@@ -443,15 +527,17 @@ export default function DraftEditor({
     submissionProblems!.missingFields.some((key) => !businessFields.some((field) => field.key === key)) ||
     submissionProblems!.incompletePartners.some(({ id, missingFields }) =>
       !partners.some((partner) => partner.id === id) ||
-      missingFields.some((key) => key !== "role" && !partnerFields.some((field) => field.key === key))) ||
+      missingFields.some((key) => key !== "role" &&
+        ![...partnerFields, panField].some((field) => field.key === key))) ||
     (!submissionProblems!.needsDesignatedPartners && !missingBusiness.length && !incompletePartners?.length)
   );
 
-  function canUpload(partner: { id: string; fields: FieldRecords }) {
-    const change = pending.get(partner.id);
-    return partner.fields.role?.value === "designatedPartner" &&
-      (change?.op !== "edit" || (change.fields.role ?? "designatedPartner") === "designatedPartner");
-  }
+  // Every partner card carries the identity-document section — saved or
+  // just added, designated or not, role chosen or not. The backend needs
+  // a saved partner before it accepts a document, so the first upload
+  // silently saves (ensurePartnerSaved) instead of hiding the section
+  // until a manual save + reload.
+  const savedPartnerIds = draftPartnerIds;
 
   return (
     <MKBox component="form" onSubmit={save}>
@@ -461,7 +547,7 @@ export default function DraftEditor({
         {reviewing ? copy.reviewStep : copy.uploadStep}
       </MKTypography>
       {reviewing && <MKTypography variant="body2" mb={2}>{copy.reviewInstructions}</MKTypography>}
-      {reviewing && !partners.some(canUpload) && (
+      {reviewing && partners.length === 0 && (
         <MKTypography variant="body2" mb={2}>{copy.reviewUnavailable}</MKTypography>
       )}
       <Stack spacing={3}>
@@ -488,14 +574,15 @@ export default function DraftEditor({
               const values = change && change.op !== "remove" ? change.fields : {};
               const choices = change?.op === "edit" ? change.identityAcceptances ?? {} : {};
               const role = values.role ?? partner.fields.role?.value ?? "";
-              const hasSlots = canUpload(partner);
+              const savedPartner = savedPartnerIds.has(partner.id);
+              const panValue = choices.panNumber?.value ?? partner.fields.panNumber?.value ?? "";
               function update(key: string, value: string) {
                 if (change?.op === "add") {
                   setPartner({ id: partner.id, op: "add", fields: { ...values, [key]: value } });
                   return;
                 }
                 const fields = applyFieldEdit(values, partner.fields, key, value);
-                const next = key === "role" && value !== "designatedPartner" ? {} : { ...choices };
+                const next = { ...choices };
                 delete next[key];
                 if (!Object.keys(fields).length && !Object.keys(next).length) clearPartner(partner.id);
                 else setPartner({ id: partner.id, op: "edit", fields, identityAcceptances: next });
@@ -515,7 +602,7 @@ export default function DraftEditor({
                 else setPartner({ id: partner.id, op: "edit", fields: values, identityAcceptances: next });
               }
               return (
-                <MKBox key={partner.id} hidden={reviewing && !hasSlots} sx={{ border: "1px solid", borderColor: "divider", borderRadius: 3, p: { xs: 2, md: 3 } }}>
+                <MKBox key={partner.id} sx={{ border: "1px solid", borderColor: "divider", borderRadius: 3, p: { xs: 2, md: 3 } }}>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
                     <MKTypography component="h3" variant="h5">{copy.partner(index)}</MKTypography>
                     {!reviewing && (
@@ -527,6 +614,21 @@ export default function DraftEditor({
                       </MKButton>
                     )}
                   </Stack>
+                  {partner.identityProcessing &&
+                    copy.partnerProcessing[partner.identityProcessing.status] && (
+                    <MKTypography variant="body2" role="status" mb={1}>
+                      {copy.partnerProcessing[partner.identityProcessing.status]}
+                      {partner.identityProcessing.counts &&
+                        ` ${copy.partnerProcessingCounts(partner.identityProcessing.counts)}`}
+                      {partner.identityProcessing.reconciliation?.conflicts.length
+                        ? ` ${copy.partnerProcessingConflicts(
+                            partner.identityProcessing.reconciliation.conflicts
+                              .map((key) => partnerReviewFields
+                                .find((field) => field.key === key)?.label ?? key)
+                              .join(", "))}`
+                        : ""}
+                    </MKTypography>
+                  )}
                   <MKBox hidden={reviewing}>
                     <MKInput fullWidth select
                       sx={{ mb: 2, "& .MuiSelect-select": { minHeight: 52 } }}
@@ -540,25 +642,47 @@ export default function DraftEditor({
                     </MKInput>
                     <Fields definitions={partnerFields} saved={partner.fields} edits={values}
                       suggestions={choices} disabled={disabled} onEdit={update} onUndo={undoSuggestion} />
-                    {hasSlots && (
-                      <MKBox mt={3}>
-                        <MKTypography component="h4" variant="h6">{copy.documents}</MKTypography>
-                        <MKTypography variant="body2" mb={1}>{copy.documentHelp}</MKTypography>
-                        <Grid container spacing={2}>
-                          {identitySlots.map((slot) => (
-                            <Grid item xs={12} sm={6} key={slot.type}>
-                              <IdentityUpload user={user} draftId={id} partnerId={partner.id}
-                                document={slot} readOnly={readOnly}
-                                onActivityChange={onActivityChange} />
-                            </Grid>
-                          ))}
-                        </Grid>
+                    {panValue ? (
+                      <MKBox mt={2}>
+                        <MKInput fullWidth label={panField.label} value={panValue} disabled
+                          autoComplete="off"
+                          helperText={choices.panNumber ? copy.selectedSuggestion :
+                            partner.fields.panNumber?.source === "confirmed"
+                              ? copy.confirmedSuggestion : copy.tentative} />
+                        {choices.panNumber && (
+                          <MKButton type="button" color="info" variant="text" size="small"
+                            disabled={disabled}
+                            aria-label={`${copy.undoSuggestion}: ${panField.label}`}
+                            onClick={() => undoSuggestion(panField.key)}>
+                            {copy.undoSuggestion}
+                          </MKButton>
+                        )}
                       </MKBox>
+                    ) : (
+                      <MKTypography variant="body2" mt={2}>{copy.panFromDocument}</MKTypography>
                     )}
+                    <MKBox mt={3}>
+                      <MKTypography component="h4" variant="h6">{copy.documents}</MKTypography>
+                      <MKTypography variant="body2" mb={1}>{copy.documentHelp}</MKTypography>
+                      <Grid container spacing={2}>
+                        {identitySlots.map((slot) => (
+                          <Grid item xs={12} sm={6} key={slot.type}>
+                            <IdentityUpload user={user} draftId={id} partnerId={partner.id}
+                              document={slot} readOnly={readOnly}
+                              savedPartner={savedPartner}
+                              onBeforeUpload={() => ensurePartnerSaved(partner.id)}
+                              coordinateUpload={(task) =>
+                                coordinatorRef.current.runUpload(task)}
+                              onActivityChange={onActivityChange} />
+                          </Grid>
+                        ))}
+                      </Grid>
+                    </MKBox>
                   </MKBox>
-                  {reviewing && hasSlots && (
+                  {reviewing && (
                     <IdentityReview user={user} draftId={id} partnerId={partner.id}
                       saved={partner.fields} manual={values} selected={choices} revision={draft.revision}
+                      savedPartner={savedPartner}
                       disabled={disabled || needsReload} onSelect={selectSuggestion}
                       onUndo={undoSuggestion} onReload={reload} />
                   )}
@@ -585,7 +709,7 @@ export default function DraftEditor({
                   const label = conflict.kind === "remove"
                     ? copy.partner(Math.max(partnerIndex, 0))
                     : `${partnerIndex >= 0 ? `${copy.partner(partnerIndex)} — ` : ""}${
-                        (partnerIndex >= 0 ? partnerFields : businessFields)
+                        (partnerIndex >= 0 ? [...partnerFields, panField] : businessFields)
                           .find((field) => field.key === conflict.key)?.label ?? conflict.key}`;
                   return (
                     <MKTypography component="li" variant="body2" key={index}>

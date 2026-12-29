@@ -1090,3 +1090,110 @@ one would be fabrication.
   `tests/llp-review-fixes.test.mjs`; the three new tests failed pre-fix.
   Contract tests now pass an explicit base. Live browser/auth/staging
   remains UNVERIFIED (Phase 8).
+
+### 2026-12-29 — Upload section gated on saved designated partner hid documents from new partners
+
+- **Finding:** `canUpload()` required a saved partner whose saved role
+  was `designatedPartner`, so a just-added partner (pending edit, empty
+  saved fields) never showed the Identity documents section until a
+  manual save + reload, and non-designated partners never got slots at
+  all. The homepage likewise offered only Start/Sign out/manual
+  draft-link, with no saved-drafts list, and PAN was a manual input.
+- **Root cause:** a backend precondition (documents need a saved
+  partner) was implemented as a UI visibility gate instead of being
+  satisfied at upload time; role, which the backend fence no longer
+  requires for uploads, was part of that gate.
+- **Pattern audit / prevention:** document visibility is unconditional
+  per partner card (upload + review); the saved-partner precondition is
+  met by a silent, single-flight save before the first upload, sharing
+  the manual save path so retained-edits/base (B3) and upload-registry
+  (B2) protections are inherited, not re-implemented. PAN moved to
+  document-derived read-only, with manual `panNumber` edits stripped
+  at the payload boundary so retained edits cannot overwrite a
+  confirmed PAN. Homepage list follows the backend cursor contract
+  (short page ≠ end).
+- **Regression coverage:** `tests/llp-partner-documents.test.mjs`
+  (visibility wiring for new/unsaved/non-designated/designated, four
+  slots, no manual PAN + payload strip, auto-save sequence/failure/
+  concurrency, B3 adoption, list contract/projection/homepage states).
+  Live browser/auth/upload remains UNVERIFIED.
+
+### 2026-12-29 — PR #14 review: preparing uploads invisible to guards; empty page stranded drafts
+
+- **Findings (external review):** (P2a) Upload preparation (silent
+  save, sequence read) was slot-local state, never registered in the
+  editor activity registry: once the silent save cleared the pending
+  edits, navigation/removal/submission guards dropped while the upload
+  was still preparing, and an existing partner's upload clicked during
+  another partner's auto-save PUT immediately, racing the save's
+  PATCH/refetch. (P2b) Load more rendered only inside the non-empty
+  list and "No saved drafts" keyed on row count alone, so an empty
+  first page with a non-null `nextCursor` (revoked memberships
+  filtered server-side) stranded every draft behind the cursor.
+- **Root causes:** the B2 registry modelled only the PUT itself, not
+  the preparation the auto-save feature added in front of it; the save
+  gate single-flighted saves against each other but nothing
+  coordinated saves against upload execution. The list UI treated
+  "rows returned" as "drafts exist", ignoring that the cursor contract
+  (short page ≠ end) extends to empty pages.
+- **Pattern audit:** every guard consumer of the registry (unsaved/
+  navigation, removal/role, submission, manual save) now sees
+  `preparing`; reload/step-switch/sign-out paths re-checked (reload
+  and controls disable while a save action runs; slots stay mounted
+  hidden in review; leave confirms via the same unsaved predicate).
+  The component test also exposed a duplicate-card intermediate render
+  (saved partner + still-pending add) remounting upload slots and
+  dropping their activity — pending adds already in the draft no
+  longer render a second card. Pagination: the drafts list is the only
+  cursor surface; load-more dedupe and error/retry paths unchanged.
+- **Prevention:** preparation is part of the upload's registered
+  lifetime, registered synchronously at click; save vs upload
+  execution is one shared readers/writer coordinator (writer
+  preference, synchronous reservations) instead of per-path waits;
+  pagination affordances key on the cursor, never the row count.
+- **Regression coverage:** `tests/llp-pr14-review-fixes.test.mjs`
+  (coordinator interleavings both orders + same-tick + failure release
+  with an overlap detector, preparing guard predicates, wiring order,
+  empty-page cursor projection, tolerant `processingStatus`
+  projection) and `src/pages/LLPApplication/llpReviewFixes.test.tsx`
+  (empty page + cursor → Load more → resume; saved-partner upload
+  queues behind a save; full editor interleaving: auto-save held open,
+  existing-partner upload clicked mid-save does not PUT, guards hold
+  after edits clear until the preparing upload's PUT finishes). The
+  P2b component test failed pre-fix. Live browser/auth/upload remains
+  UNVERIFIED.
+- **Dependency noted:** partner-level processing status
+  (processing/partial/complete/conflicts-pending) has no backend shape
+  yet (axemytax-api PR #10 sends no such field); the frontend consumes
+  a known `processingStatus` tolerantly and renders nothing otherwise,
+  pending backend confirmation of the field name/enum.
+
+### 2026-12-29 — Contract alignment: guessed `processingStatus` vs real `identityProcessing`; manual PAN now 400
+
+- **Finding:** the backend contract landed (axemytax-api PR #10,
+  029891d) with a different shape than the tolerant guess:
+  `identityProcessing` object on draft GET partners[] (status incl.
+  `empty`, counts, per-document summaries, reconciliation with
+  conflicted field names), and manual `panNumber` in partner fields
+  now rejects the whole patch `400` (set/restate/clear).
+- **Root cause / pattern audit:** a guessed field name is a silent
+  no-op forever — tolerant consumption hid the mismatch instead of
+  surfacing it. Audited every `processingStatus`/`panNumber` site:
+  projection, card rendering, copy, component + node tests, docs; and
+  every save-payload path (single `saveDraft` PATCH boundary; manual
+  and silent saves share it; acceptances are the only `panNumber`
+  key allowed). The existing payload strip already covered
+  restate/clear, but no test proved it — now pinned.
+- **Prevention:** align to the named contract in the same round it
+  lands; keep tolerance for absent/malformed (older backend) but test
+  with the real shape verbatim, and assert the guessed field is no
+  longer consumed. Deploy coupling: this PAN-stripping frontend must
+  be live no later than the backend that 400s manual PAN, and the
+  backend (with its Firestore index built) goes first for the list /
+  ordinary-partner upload / `identityProcessing` surfaces.
+- **Regression coverage:** `tests/llp-pr14-review-fixes.test.mjs`
+  (real-shape projection incl. degraded sub-parts and
+  candidate-value non-projection; save payload never sends
+  `panNumber` in fields across set/restate/clear/add/acceptance) and
+  the component test (status + counts + conflict label render). Live
+  backend remains UNVERIFIED until PR #10 deploys.

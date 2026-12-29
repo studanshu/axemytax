@@ -20,6 +20,7 @@ import { emptyEdits } from "api/llpDraftEdits";
 import type { RetainedEdits } from "api/llpDraftEdits";
 import { llpDraftPath } from "api/llpStaging";
 import DraftEditor from "pages/LLPApplication/DraftEditor";
+import SavedDraftsList from "pages/LLPApplication/SavedDraftsList";
 
 const { copy } = llpFormData;
 
@@ -201,6 +202,7 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
         </MKButton>
         <MKButton color="info" variant="text" disabled={creating} onClick={onSignOut}>{copy.signOut}</MKButton>
       </Stack>
+      <SavedDraftsList user={user} creating={creating} onOpen={open} />
       <MKBox component="form" onSubmit={reopen} sx={{ width: "100%", maxWidth: 560 }}>
         <MKTypography component="h2" variant="h5" mb={1}>{copy.reopen}</MKTypography>
         <Stack direction={{ xs: "column", sm: "row" }} gap={1}>

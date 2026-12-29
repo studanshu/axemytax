@@ -7,12 +7,22 @@ export const businessFields: LlpField[] = [
   { key: "registeredOfficeAddress", label: "Registered office address", limit: 1000, kind: "long" },
 ];
 
+// Manual partner inputs. PAN is deliberately absent: it comes from the
+// partner's identity documents (review/confirm), never typed upfront, and
+// is shown read-only once a document provides it.
 export const partnerFields: LlpField[] = [
   { key: "name", label: "Full name", limit: 200 },
   { key: "fatherName", label: "Father’s name", limit: 200 },
   { key: "dateOfBirth", label: "Date of birth", limit: 10, kind: "date" },
-  { key: "panNumber", label: "PAN", limit: 32 },
   { key: "capitalContribution", label: "Capital contribution (₹)", limit: 18, kind: "capital" },
+];
+
+export const panField: LlpField = { key: "panNumber", label: "PAN", limit: 32 };
+
+// Fields identity documents can suggest, in review order. Includes PAN
+// (document-derived) and excludes capital contribution (manual only).
+export const partnerReviewFields: LlpField[] = [
+  partnerFields[0], partnerFields[1], partnerFields[2], panField,
 ];
 
 export const identitySlots: LlpSlot[] = [
@@ -37,12 +47,21 @@ export const copy = {
   creating: "Creating draft…",
   retryCreate: "Retry creating this draft",
   createFailed: "The draft could not be opened. Retry to use the same draft link.",
-  reopen: "Open a saved draft",
+  reopen: "Open with a draft link",
+  savedDrafts: "Your saved drafts",
+  loadingDrafts: "Loading your saved drafts…",
+  noDrafts: "No saved drafts yet. Start a new draft above.",
+  draftsFailed: "Your saved drafts could not be loaded. Try again, or open a draft with its link below.",
+  retryDrafts: "Retry loading drafts",
+  resumeDraft: "Resume",
+  loadMoreDrafts: "Load more drafts",
+  lastUpdated: (date: string) => `Last updated ${date}`,
+  draftStatuses: { draft: "Draft", submitted: "Submitted" } as Record<string, string>,
   open: "Open draft",
   draftLink: "Draft link or ID",
   badLink: "Enter an LLP draft link or a valid draft ID.",
   resume: "Bookmark this page to reopen your saved draft and check upload status.",
-  instructions: "You can save an incomplete draft. Save a designated partner before uploading an ID.",
+  instructions: "Add each partner, then upload their identity documents. You can save an incomplete draft at any time; partner details save automatically before their first upload.",
   business: "LLP details",
   partners: "Partners",
   partner: (index: number) => `Partner ${index + 1}`,
@@ -114,7 +133,7 @@ export const copy = {
     identity_type_mismatch: "The document type doesn’t match this slot. Use the matching slot or choose another file.",
     identity_slot_conflict: "This slot changed. Check its latest status before uploading again.",
     identity_job_superseded: "Another upload has replaced this one. Check the latest status.",
-    designated_partner_required: "Save this partner as a designated partner before uploading.",
+    designated_partner_required: "Save this partner before uploading.",
     draft_closed: "This draft is closed.",
     not_found: "This upload slot isn’t available. Reload the draft or sign in again.",
   } as Record<string, string>,
@@ -127,7 +146,34 @@ export const copy = {
   backToUploads: "Back to uploads",
   reviewInstructions: "Compare the values by field and choose one. Go back to enter a correction or upload a replacement.",
   reviewProcessing: "Some documents are still processing. Their values will appear here when ready.",
-  reviewUnavailable: "Go back to save a designated partner and upload their documents.",
+  reviewUnavailable: "Go back and add a partner to upload their documents.",
+  reviewNoDocuments: "No documents yet for this partner. Go back to uploads to add identity documents.",
+  panFromDocument: "PAN will appear here from this partner’s identity documents.",
+  // Partner-level document-processing status (backend
+  // `identityProcessing` on the draft partner; rendered only when the
+  // draft carries a known, non-empty status). "Complete" means every
+  // uploaded document finished — including any that failed, which the
+  // counts line names.
+  partnerProcessing: {
+    processing: "Documents processing…",
+    partial: "Some documents processed; others still processing.",
+    complete: "All uploaded documents finished processing.",
+    "conflicts-pending": "Documents disagree — check them in the review step.",
+  } as Record<string, string>,
+  partnerProcessingCounts: (counts: {
+    uploaded: number; pending: number; terminal: number; failed: number;
+  }) => {
+    const processed = `${counts.terminal} of ${counts.uploaded} uploaded ` +
+      `${counts.uploaded === 1 ? "document" : "documents"} processed`;
+    const pending = counts.pending
+      ? `, ${counts.pending} still processing` : "";
+    const failed = counts.failed
+      ? `, ${counts.failed} failed — upload a replacement` : "";
+    return `${processed}${pending}${failed}.`;
+  },
+  partnerProcessingConflicts: (labels: string) =>
+    `Documents disagree on: ${labels}.`,
+  autoSaveFailed: "This partner’s details could not be saved, so the upload did not start. Check the details above and try the upload again.",
   leaveBlank: "Keep blank",
   changedSelection: "Selected document changed. Choose a current value or keep the draft value.",
   reviewOption: (label: string, value: string) => `${label}: ${value}`,
@@ -157,7 +203,7 @@ export const copy = {
     tooLarge: "The saved details exceed the submission limit. Contact AxeMyTax for help.",
     unknownProblems: "Some saved details are incomplete in ways this screen cannot list. Reload the saved draft and check every field.",
   },
-  noSuggestions: "No usable form values were found. Enter the details manually.",
+  noSuggestions: "No usable values were found in these documents yet. Upload another document or enter the partner details manually.",
   conflictingSuggestion: "Documents disagree on this field. Check both documents before choosing a value.",
   documentPage: (page: number) => `Page ${page}`,
   reviewNotes: {

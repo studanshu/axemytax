@@ -146,8 +146,18 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits, base?: Draft) {
   };
 }
 
-/** In-flight identity uploads, keyed `${partnerId}:${slotType}`, lifted to the editor (B2). */
-export type UploadActivity = Record<string, "uploading" | "unresolved">;
+/**
+ * In-flight identity uploads, keyed `${partnerId}:${slotType}`, lifted to
+ * the editor (B2). "preparing" covers everything from the Upload click
+ * until the PUT starts: the silent save-before-first-upload, waiting for
+ * a save already in flight, and reading the slot sequence. It is
+ * registered from preparation start, so navigation, partner
+ * removal/role, submission and manual-save guards all see the upload
+ * before any bytes move — in particular after the silent save clears
+ * the pending edits, when the preparing upload is the only unsaved work
+ * left and the guards must not drop.
+ */
+export type UploadActivity = Record<string, "preparing" | "uploading" | "unresolved">;
 
 export function hasUnsavedWork(edits: DraftEdits, uploads: UploadActivity) {
   return hasEdits(edits) || Object.keys(uploads).length > 0;
@@ -163,13 +173,17 @@ export function submitBlockedByUploads(uploads: UploadActivity) {
 }
 
 /**
- * Save decision (B2): an actively uploading file blocks saving, because the
- * save could change the partner's role or remove them mid-PUT. An unresolved
- * (outcome-unknown) upload blocks only a save that removes that partner;
- * other edits may still be saved, and the upload stays retryable.
+ * Save decision (B2): a preparing or actively uploading file blocks a
+ * manual save, because the save could change the partner's role or
+ * remove them mid-PUT, and a preparing upload may itself be running the
+ * silent save. An unresolved (outcome-unknown) upload blocks only a
+ * save that removes that partner; other edits may still be saved, and
+ * the upload stays retryable. (The silent save itself does not consult
+ * this predicate; it is coordinated by createSaveUploadCoordinator.)
  */
 export function saveBlockedByUploads(edits: DraftEdits, uploads: UploadActivity) {
-  if (Object.values(uploads).includes("uploading")) return true;
+  const activities = Object.values(uploads);
+  if (activities.includes("preparing") || activities.includes("uploading")) return true;
   return edits.partners.some((change) =>
     change.op === "remove" && partnerUploadBusy(uploads, change.id));
 }
@@ -190,4 +204,109 @@ export type RetainedEdits = { edits: DraftEdits; base?: Draft };
  */
 export function restoreEdits(fresh: Draft, retained: RetainedEdits) {
   return rebaseEdits(fresh, retained.edits, retained.base);
+}
+
+/**
+ * Shared coordination for draft saves and identity-upload execution.
+ *
+ * A save (manual Save or the silent save-before-first-upload) and an
+ * upload's execution (slot-sequence read + PUT) must never overlap:
+ * saving mid-PUT could change the partner's role or remove them under
+ * the upload (B2), and a PUT starting mid-save — e.g. an existing
+ * partner's upload clicked while another partner's auto-save PATCH is
+ * in flight — races the save's revision and refetch. Uploads still run
+ * in parallel with each other, and concurrent saves join one save
+ * instead of issuing parallel PATCHes against the same revision.
+ *
+ * This is a readers/writer lock with writer preference: runSave is the
+ * exclusive writer (single-flight, joinable), runUpload is a shared
+ * reader. A save requested while PUTs are active queues behind them
+ * and blocks later uploads from starting, so it cannot starve; an
+ * upload requested while a save is queued or running waits, then runs
+ * once the save settles — queued, never rejected or interrupted.
+ * Reservations are made synchronously when a waiter is released, so a
+ * same-tick newcomer cannot slip between release and resumption.
+ * A failed save or upload releases its hold so retries can proceed.
+ */
+export function createSaveUploadCoordinator() {
+  let saveInFlight: Promise<boolean> | undefined;
+  let saveRunning = false;
+  let activeUploads = 0;
+  let saveWaiter: (() => void) | undefined;
+  const uploadWaiters: (() => void)[] = [];
+
+  function releaseUploads() {
+    // Reserve each woken upload's slot before resolving it: a save
+    // requested in the same tick must see these uploads as active.
+    const waiters = uploadWaiters.splice(0);
+    activeUploads += waiters.length;
+    waiters.forEach((wake) => wake());
+  }
+
+  return {
+    runSave(task: () => Promise<boolean>): Promise<boolean> {
+      if (saveInFlight) return saveInFlight;
+      saveInFlight = (async () => {
+        if (activeUploads > 0 || saveRunning) {
+          await new Promise<void>((resolve) => { saveWaiter = resolve; });
+        } else {
+          saveRunning = true;
+        }
+        try {
+          return await task();
+        } finally {
+          saveRunning = false;
+          saveInFlight = undefined;
+          releaseUploads();
+        }
+      })();
+      return saveInFlight;
+    },
+    runUpload<T>(task: () => Promise<T>): Promise<T> {
+      const start = async () => {
+        try {
+          return await task();
+        } finally {
+          activeUploads -= 1;
+          if (activeUploads === 0 && saveWaiter) {
+            const wake = saveWaiter;
+            saveWaiter = undefined;
+            // Reserve the writer hold before waking the save, so an
+            // upload requested in the same tick queues behind it.
+            saveRunning = true;
+            wake();
+          }
+        }
+      };
+      // A queued (waiting) save also blocks new uploads: writer
+      // preference, so a stream of uploads cannot starve the save.
+      if (saveRunning || saveWaiter || saveInFlight) {
+        return new Promise<void>((resolve) => { uploadWaiters.push(resolve); })
+          .then(start);
+      }
+      activeUploads += 1;
+      return start();
+    },
+    get saveBusy() {
+      return Boolean(saveInFlight);
+    },
+  };
+}
+
+/**
+ * Upload precondition: the backend only accepts identity documents for a
+ * partner that exists in the saved draft, but the upload section is shown
+ * on every partner card, including a brand-new unsaved partner. When the
+ * partner is not saved yet, `save` runs first (silently, in the editor)
+ * and the upload proceeds only when it reports success; a failed save
+ * resolves false so the caller aborts the upload and surfaces the error
+ * instead of PUTting a document at a partner the backend does not know.
+ */
+export async function ensurePartnerSavedBeforeUpload({ partnerId, savedPartnerIds, save }: {
+  partnerId: string;
+  savedPartnerIds: readonly string[];
+  save: () => Promise<boolean>;
+}): Promise<boolean> {
+  if (savedPartnerIds.includes(partnerId)) return true;
+  return save();
 }

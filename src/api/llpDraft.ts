@@ -8,7 +8,51 @@ export type FieldRecord = {
 };
 export type FieldRecords = Record<string, FieldRecord | undefined>;
 export type FieldEdits = Record<string, string>;
-export type Partner = { id: string; generation: number; fields: FieldRecords };
+/**
+ * Partner-level identity-processing status, per the backend contract
+ * (axemytax-api PR #10): every partner on a draft GET carries
+ * `identityProcessing`, derived server-side from the latest job in
+ * each of the four document slots. `complete`/`conflicts-pending`
+ * mean every uploaded document is terminal (review/failed/superseded)
+ * — `complete` can still carry `counts.failed > 0`. Consumption stays
+ * tolerant: an absent or malformed object (older backend, future
+ * shape) is dropped and the draft loads exactly as before; malformed
+ * sub-parts (counts/documents/reconciliation) are dropped individually
+ * without losing a known status. Reconciliation candidate/current
+ * values are deliberately not projected — the review suggestions are
+ * the surface for identity values; only field statuses and the
+ * conflicted field names travel.
+ */
+export type PartnerProcessingStatus =
+  "empty" | "processing" | "partial" | "complete" | "conflicts-pending";
+export type IdentityProcessingCounts = {
+  uploaded: number;
+  pending: number;
+  terminal: number;
+  review: number;
+  failed: number;
+  superseded: number;
+};
+export type IdentityProcessing = {
+  status: PartnerProcessingStatus;
+  counts?: IdentityProcessingCounts;
+  documents?: Partial<Record<SlotType, {
+    status: string;
+    sequence: number;
+    terminal: boolean;
+  }>>;
+  reconciliation?: {
+    status: "none" | "pending" | "agreed" | "conflicts-pending";
+    conflicts: string[];
+    fields: Record<string, { status: "single" | "agreed" | "conflict" | "resolved" }>;
+  };
+};
+export type Partner = {
+  id: string;
+  generation: number;
+  fields: FieldRecords;
+  identityProcessing?: IdentityProcessing;
+};
 export type Draft = {
   id: string;
   status: string;
@@ -126,6 +170,87 @@ export const draftIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a
 export const createDraft = (user: User, id: string) =>
   request<{ id: string }>(user, draftPath(id), { method: "PUT" });
 
+export type DraftSummary = {
+  id: string;
+  type?: string;
+  status?: string;
+  revision?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  submittedAt?: string;
+};
+export type DraftListPage = { applications: DraftSummary[]; nextCursor?: string };
+
+function projectTimestamp(value: unknown): string | undefined {
+  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return value;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const date = new Date(value);
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+  return undefined;
+}
+
+/**
+ * Bounded projection of the saved-drafts list. Contract (axemytax-api
+ * PR #10): GET /api/applications?limit=&cursor= with a bearer token
+ * returns 200 { applications: [{ id, type: "llp-incorporation",
+ * status: "draft" | "submitted", revision, createdAt, updatedAt }],
+ * nextCursor: opaque string | null }, scoped to the signed-in account;
+ * 400 { error: "invalid_pagination" }, 404 when unauthenticated. The
+ * server orders by createdAt descending (not updatedAt, for legacy
+ * safety) — the client preserves that order and displays updatedAt. A
+ * page may be short (revoked entries filtered server-side), so a short
+ * page is not the end: follow nextCursor until it is null. Unknown keys
+ * are dropped and timestamps may be ISO strings or epoch milliseconds;
+ * a malformed page fails closed as service_unavailable (M3) instead of
+ * rendering a partial list that looks complete.
+ */
+export function projectDraftList(result: unknown): DraftListPage {
+  const fail = () => { throw new LlpApiError(502, "service_unavailable"); };
+  if (!isRecord(result)) return fail();
+  const entries = Array.isArray(result.applications) ? result.applications : undefined;
+  if (!entries || entries.length > 100) return fail();
+  const cursor = result.nextCursor;
+  if (cursor !== undefined && cursor !== null &&
+      !(typeof cursor === "string" && cursor.length > 0 && cursor.length <= 512)) return fail();
+  const applications: DraftSummary[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.id !== "string" ||
+        !draftIdPattern.test(entry.id) || seen.has(entry.id) ||
+        (entry.type !== undefined && !boundedString(entry.type, 64)) ||
+        (entry.status !== undefined && !boundedString(entry.status, 32)) ||
+        (entry.revision !== undefined &&
+          !(Number.isSafeInteger(entry.revision) && (entry.revision as number) >= 0))) return fail();
+    seen.add(entry.id);
+    const createdAt = projectTimestamp(entry.createdAt);
+    const updatedAt = projectTimestamp(entry.updatedAt);
+    const submittedAt = projectTimestamp(entry.submittedAt);
+    applications.push({
+      id: entry.id,
+      ...(typeof entry.type === "string" && entry.type && { type: entry.type }),
+      ...(typeof entry.status === "string" && entry.status && { status: entry.status }),
+      ...(typeof entry.revision === "number" && { revision: entry.revision }),
+      ...(createdAt && { createdAt }),
+      ...(updatedAt && { updatedAt }),
+      ...(submittedAt && { submittedAt }),
+    });
+  }
+  return {
+    applications,
+    ...(typeof cursor === "string" && { nextCursor: cursor }),
+  };
+}
+
+export async function listDrafts(
+  user: User, { limit = 20, cursor }: { limit?: number; cursor?: string } = {},
+): Promise<DraftListPage> {
+  const boundedLimit = Math.min(Math.max(Math.trunc(limit) || 20, 1), 50);
+  const query = new URLSearchParams({ limit: String(boundedLimit) });
+  if (cursor) query.set("cursor", cursor);
+  return projectDraftList(await request<unknown>(user, `/applications?${query}`));
+}
+
 function projectFieldRecords(value: unknown): FieldRecords | undefined {
   if (!isRecord(value) || Object.keys(value).length > 64) return undefined;
   const fields: FieldRecords = {};
@@ -157,6 +282,86 @@ function projectFieldRecords(value: unknown): FieldRecords | undefined {
   return fields;
 }
 
+const partnerProcessingStatuses = new Set<string>([
+  "empty", "processing", "partial", "complete", "conflicts-pending",
+]);
+const reconciliationStatuses = new Set<string>([
+  "none", "pending", "agreed", "conflicts-pending",
+]);
+const reconciliationFieldStatuses = new Set<string>([
+  "single", "agreed", "conflict", "resolved",
+]);
+const identitySlotTypes = ["pan", "masked-aadhaar", "epic", "passport"] as const;
+const countKeys = ["uploaded", "pending", "terminal", "review", "failed", "superseded"] as const;
+
+/**
+ * Tolerant bounded projection of `identityProcessing`: absent, unknown
+ * status, or a non-object yields undefined (the draft still loads);
+ * malformed counts/documents/reconciliation drop individually. Counts
+ * are bounded by the four slots; conflict names are filtered to the
+ * known review fields and deduped.
+ */
+export function projectIdentityProcessing(value: unknown): IdentityProcessing | undefined {
+  if (!isRecord(value) || typeof value.status !== "string" ||
+      !partnerProcessingStatuses.has(value.status)) return undefined;
+  const projected: IdentityProcessing = {
+    status: value.status as PartnerProcessingStatus,
+  };
+  if (isRecord(value.counts) && countKeys.every((key) =>
+    Number.isSafeInteger((value.counts as Record<string, unknown>)[key]) &&
+    ((value.counts as Record<string, number>)[key]) >= 0 &&
+    ((value.counts as Record<string, number>)[key]) <= identitySlotTypes.length)) {
+    projected.counts = Object.fromEntries(
+      countKeys.map((key) => [key, (value.counts as Record<string, number>)[key]]),
+    ) as IdentityProcessingCounts;
+  }
+  if (isRecord(value.documents)) {
+    const documents: NonNullable<IdentityProcessing["documents"]> = {};
+    for (const type of identitySlotTypes) {
+      const document = value.documents[type];
+      if (isRecord(document) && boundedString(document.status, 32) &&
+          document.status.length > 0 &&
+          Number.isSafeInteger(document.sequence) &&
+          (document.sequence as number) >= 0 &&
+          typeof document.terminal === "boolean") {
+        documents[type] = {
+          status: document.status,
+          sequence: document.sequence as number,
+          terminal: document.terminal,
+        };
+      }
+    }
+    if (Object.keys(documents).length) projected.documents = documents;
+  }
+  if (isRecord(value.reconciliation) &&
+      typeof value.reconciliation.status === "string" &&
+      reconciliationStatuses.has(value.reconciliation.status) &&
+      Array.isArray(value.reconciliation.conflicts)) {
+    const conflicts = [...new Set(value.reconciliation.conflicts.filter(
+      (key): key is string => typeof key === "string" &&
+        (reviewKeys as readonly string[]).includes(key)))];
+    const fields: NonNullable<IdentityProcessing["reconciliation"]>["fields"] = {};
+    if (isRecord(value.reconciliation.fields)) {
+      for (const key of reviewKeys) {
+        const field = value.reconciliation.fields[key];
+        if (isRecord(field) && typeof field.status === "string" &&
+            reconciliationFieldStatuses.has(field.status)) {
+          fields[key] = {
+            status: field.status as "single" | "agreed" | "conflict" | "resolved",
+          };
+        }
+      }
+    }
+    projected.reconciliation = {
+      status: value.reconciliation.status as
+        NonNullable<IdentityProcessing["reconciliation"]>["status"],
+      conflicts,
+      fields,
+    };
+  }
+  return projected;
+}
+
 /**
  * Bounded projection of a draft response, like projectSlotStatus: a malformed
  * payload fails closed as service_unavailable instead of white-screening the
@@ -183,7 +388,11 @@ export function projectDraft(result: unknown, id: string): Draft {
     const partnerFields = projectFieldRecords(partner.fields);
     if (!partnerFields) return fail();
     seen.add(partner.id);
-    partners.push({ id: partner.id, generation: partner.generation as number, fields: partnerFields });
+    const identityProcessing = projectIdentityProcessing(partner.identityProcessing);
+    partners.push({
+      id: partner.id, generation: partner.generation as number, fields: partnerFields,
+      ...(identityProcessing && { identityProcessing }),
+    });
   }
   return {
     id, status: result.status, revision: result.revision as number, fields, partners,
@@ -212,9 +421,17 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
   // Drop no-op edits at the payload boundary too: restating the saved value
   // as "manual" would downgrade its provenance (M1). New partners have no
   // saved values, so their fields pass through untouched.
+  // PAN is document-derived only: a manual panNumber edit (e.g. retained
+  // from before the manual field was removed) never enters the PATCH —
+  // set, restate, or clear. This strip is load-bearing, not just
+  // overwrite protection: the backend (axemytax-api PR #10) rejects any
+  // manual panNumber in partner fields with 400, whole patch included.
+  // Identity acceptances for panNumber still travel via
+  // identityAcceptances below.
   const normalize = (fields: FieldEdits, saved?: FieldRecords) => Object.fromEntries(
     Object.entries(fields)
-      .map(([key, value]) => [key, (key === "panNumber" ? value.trim().toUpperCase() : value.trim()) || null] as const)
+      .filter(([key]) => key !== "panNumber")
+      .map(([key, value]) => [key, value.trim() || null] as const)
       .filter(([key, value]) => !saved || value !== (saved[key]?.value ?? null))
   );
   const savedPartner = (id: string) => draft.partners?.find((partner) => partner.id === id)?.fields;
