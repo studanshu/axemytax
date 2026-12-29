@@ -998,3 +998,12 @@ one would be fabrication.
   with local auth and API fixtures. The navbar, saved draft and all four
   upload slot states rendered. Live Google Sign-In and backend verification
   remain in Phase 8.
+
+### 2026-12-28 — Review undo must survive slot replacement (Phase 5)
+
+- **Finding:** An old pending suggestion could remain in its form field
+  after upload replacement removed the original card's Undo action.
+- **Prevention:** The form field retains its own Undo action for every
+  pending document choice. The draft save still verifies the slot on
+  the server, and reload discards unapplied choices while retaining
+  manual edits. Phase 8 should exercise replacement after selection.

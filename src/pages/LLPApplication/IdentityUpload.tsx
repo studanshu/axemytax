@@ -12,6 +12,9 @@ import type { PendingUpload } from "api/llpDraft";
 import type { LlpSlot } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
 
+import IdentityReview from "pages/LLPApplication/IdentityReview";
+import type { ReviewControls } from "pages/LLPApplication/IdentityReview";
+
 const activeStatuses = new Set(["queued", "uploaded", "processing", "awaiting-agent"]);
 const maxSize = 4 * 1024 * 1024;
 const pollWindow = 10 * 60_000;
@@ -21,13 +24,14 @@ const extensions: Record<string, string> = {
 const allowedMime = new Set(Object.values(extensions));
 
 export default function IdentityUpload({
-  user, draftId, partnerId, document, readOnly,
+  user, draftId, partnerId, document, readOnly, review,
 }: {
   user: User;
   draftId: string;
   partnerId: string;
   document: LlpSlot;
   readOnly: boolean;
+  review: ReviewControls;
 }) {
   const { copy } = llpFormData;
   const queryClient = useQueryClient();
@@ -125,8 +129,8 @@ export default function IdentityUpload({
           {copy.uploadErrors[current.reason ?? ""] ?? copy.processingFailed}
         </MKTypography>
       )}
-      {current?.status === "review" && (
-        <MKTypography variant="body2">{copy.reloadForProcessed}</MKTypography>
+      {current?.status === "review" && !status.isError && !uploading && (
+        <IdentityReview type={type} status={current} controls={review} />
       )}
       {!readOnly && (
         <>

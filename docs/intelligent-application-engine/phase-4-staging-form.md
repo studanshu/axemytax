@@ -23,8 +23,8 @@ merged Phase 2 draft endpoints and Phase 3 identity slots.
    response is interrupted, refresh status or retry the same selected
    file. After reopening, the displayed status comes from the backend.
    Once a job is ready for review, **Reload saved draft** displays any
-   tentative fields already reconciled by Phase 3. Review decisions are
-   Phase 5. Manual field entry and replacement uploads work in Phase 4.
+   tentative fields already reconciled by Phase 3. Phase 5 adds
+   [inline identity review](phase-5-identity-review.md).
 
 ## Staging configuration for Phase 8
 

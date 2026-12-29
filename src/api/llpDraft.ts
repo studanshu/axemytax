@@ -4,6 +4,7 @@ export type FieldRecord = {
   value: string | null;
   source: string;
   revision: number;
+  provenance?: { type?: SlotType; jobId?: string } | null;
 };
 export type FieldRecords = Record<string, FieldRecord | undefined>;
 export type FieldEdits = Record<string, string>;
@@ -16,8 +17,11 @@ export type Draft = {
   partners: Partner[];
 };
 
+export type IdentityChoice = { type: SlotType; jobId: string; sequence: number; value: string };
+export type IdentityChoices = Record<string, IdentityChoice>;
 export type PartnerEdit =
-  | { id: string; op: "add" | "edit"; fields: FieldEdits }
+  | { id: string; op: "add"; fields: FieldEdits }
+  | { id: string; op: "edit"; fields: FieldEdits; identityAcceptances?: IdentityChoices }
   | { id: string; op: "remove" };
 export type DraftEdits = { fields: FieldEdits; partners: PartnerEdit[] };
 
@@ -80,13 +84,37 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
       fields: normalize(edits.fields),
       partners: edits.partners.map((partner) => partner.op === "remove"
         ? partner
-        : { ...partner, fields: normalize(partner.fields) }),
+        : {
+          id: partner.id,
+          op: partner.op,
+          fields: normalize(partner.fields),
+          ...(partner.op === "edit" && partner.identityAcceptances && {
+            identityAcceptances: Object.fromEntries(
+              Object.entries(partner.identityAcceptances).map(([key, { type, jobId, sequence }]) => [
+                key, { type, jobId, sequence },
+              ])
+            ),
+          }),
+        }),
     }),
   });
 }
 
 export type SlotType = "pan" | "masked-aadhaar" | "epic" | "passport";
-export type SlotStatus = { sequence: number; status: string; jobId?: string; reason?: string };
+const reviewKeys = ["name", "fatherName", "dateOfBirth", "panNumber"] as const;
+type ReviewKey = typeof reviewKeys[number];
+export type SlotStatus = {
+  sequence: number;
+  status: string;
+  jobId?: string;
+  reason?: string;
+  applicationRevision?: number;
+  suggestions?: { key: ReviewKey; value: string; decision: string; page?: number }[];
+};
+type SlotResponse = SlotStatus & {
+  candidates?: Partial<Record<ReviewKey, { value?: unknown; reference?: { page?: number } }>>;
+  decisions?: Partial<Record<ReviewKey, { status?: string }>>;
+};
 export type PendingUpload = {
   id: string;
   sequence: number;
@@ -100,16 +128,30 @@ function slotPath(slot: Slot) {
   return `${draftPath(slot.draftId)}/partners/${slot.partnerId}/documents/${slot.type}`;
 }
 
-function statusOnly({ sequence, status, jobId, reason }: SlotStatus): SlotStatus {
+function projectSlotStatus({ sequence, status, jobId, reason, applicationRevision, candidates, decisions }: SlotResponse): SlotStatus {
   if (!Number.isSafeInteger(sequence) || sequence < 0 || typeof status !== "string") {
     throw new LlpApiError(502, "service_unavailable");
   }
-  return { sequence, status, jobId, reason };
+  const suggestions = status === "review" && jobId && draftIdPattern.test(jobId)
+    ? reviewKeys.flatMap((key) => {
+      const value = candidates?.[key]?.value;
+      const decision = decisions?.[key]?.status;
+      const page = candidates?.[key]?.reference?.page;
+      return typeof value === "string" && value.length > 0 && value.length <= 200 && typeof decision === "string"
+        ? [{ key, value, decision, page: page === 1 || page === 2 ? page : undefined }]
+        : [];
+    })
+    : undefined;
+  return {
+    sequence, status, jobId, reason,
+    applicationRevision: Number.isSafeInteger(applicationRevision) ? applicationRevision : undefined,
+    ...(suggestions && { suggestions }),
+  };
 }
 
 export async function getSlot(user: User, slot: Slot, signal?: AbortSignal) {
   const deadline = AbortSignal.timeout(20_000);
-  return statusOnly(await request<SlotStatus>(user, slotPath(slot), {
+  return projectSlotStatus(await request<SlotResponse>(user, slotPath(slot), {
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   }));
 }
@@ -118,7 +160,7 @@ export async function uploadIdentity(user: User, slot: Slot, upload: PendingUplo
   if (slot.type === "masked-aadhaar" && !upload.aadhaarMasked) {
     throw new LlpApiError(400, "masked_aadhaar_required");
   }
-  const receipt = statusOnly(await request<SlotStatus>(user, `${slotPath(slot)}/${upload.id}`, {
+  const receipt = projectSlotStatus(await request<SlotResponse>(user, `${slotPath(slot)}/${upload.id}`, {
     method: "PUT",
     headers: {
       "Content-Type": upload.mime,

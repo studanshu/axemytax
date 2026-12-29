@@ -553,3 +553,15 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   The browser keeps only slot status metadata from status responses.
   Enforced by `IdentityUpload.tsx` and `src/api/llpDraft.ts`.
   Live upload and polling are UNVERIFIED until Phase 8.
+
+## Phase 5 identity review
+
+- Review operates on the bounded mapped values from the current document
+  slot. The frontend sends type, job and sequence when confirming a
+  suggestion; the display value never enters the draft PATCH.
+- A reload refreshes the saved draft and slot statuses, preserves
+  unapplied manual fields, and requires a fresh choice for any selection
+  missing from the saved confirmations. An unsaved choice can be undone
+  from its form field even if the original upload was replaced. Enforced
+  by `DraftEditor.tsx`, `IdentityReview.tsx` and `src/api/llpDraftEdits.ts`.
+  Deployed behavior is UNVERIFIED until Phase 8.

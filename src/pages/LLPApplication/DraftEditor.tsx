@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { User } from "firebase/auth";
+import { useQueryClient } from "@tanstack/react-query";
 import Grid from "@mui/material/Grid";
 import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
@@ -11,23 +12,25 @@ import MKTypography from "components/MKTypography";
 import type { LlpField } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
 import { getDraft, LlpApiError, saveDraft } from "api/llpDraft";
-import type { Draft, DraftEdits, FieldEdits, FieldRecords, PartnerEdit } from "api/llpDraft";
+import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit } from "api/llpDraft";
 import { emptyEdits, hasEdits, rebaseEdits } from "api/llpDraftEdits";
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 
 const { copy, businessFields, partnerFields, identitySlots } = llpFormData;
 
-function Fields({ definitions, saved, edits, disabled, onEdit }: {
+function Fields({ definitions, saved, edits, suggestions, disabled, onEdit, onUndo }: {
   definitions: LlpField[];
   saved: FieldRecords;
   edits: FieldEdits;
+  suggestions?: IdentityChoices;
   disabled: boolean;
   onEdit: (key: string, value: string) => void;
+  onUndo?: (key: string) => void;
 }) {
   return (
     <Grid container spacing={2}>
       {definitions.map(({ key, label, kind, limit }) => {
-        const value = edits[key] ?? saved[key]?.value ?? "";
+        const value = suggestions?.[key]?.value ?? edits[key] ?? saved[key]?.value ?? "";
         const invalidCapital = kind === "capital" && value.trim() !== "" &&
           !/^\d{1,15}(\.\d{1,2})?$/.test(value.trim());
         return (
@@ -42,8 +45,17 @@ function Fields({ definitions, saved, edits, disabled, onEdit }: {
               onChange={(event) => onEdit(key, event.target.value)}
               error={invalidCapital}
               helperText={invalidCapital ? copy.capitalFormat :
-                edits[key] === undefined && saved[key]?.source === "extraction" ? copy.tentative : undefined}
+                suggestions?.[key] ? copy.selectedSuggestion :
+                edits[key] !== undefined ? undefined :
+                saved[key]?.source === "extraction" ? copy.tentative :
+                saved[key]?.source === "confirmed" ? copy.confirmedSuggestion : undefined}
             />
+            {suggestions?.[key] && onUndo && (
+              <MKButton type="button" color="info" variant="text" size="small" disabled={disabled}
+                aria-label={`${copy.undoSuggestion}: ${label}`} onClick={() => onUndo(key)}>
+                {copy.undoSuggestion}
+              </MKButton>
+            )}
           </Grid>
         );
       })}
@@ -57,6 +69,7 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   onClose: () => void;
   onSignOut: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [draft, setDraft] = useState<Draft>();
   const [edits, setEdits] = useState<DraftEdits>(emptyEdits);
   const [action, setAction] = useState<"load" | "save">();
@@ -103,8 +116,9 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
       setDraft(latest);
       setEdits(rebased.edits);
       setError(rebased.unavailable ? copy.unavailablePartner : "");
+      await queryClient.invalidateQueries({ queryKey: ["llp-slot", user.uid, id] });
       setNeedsReload(false);
-      setMessage(copy.refreshed);
+      setMessage(rebased.reviewAgain ? copy.reviewAgain : copy.refreshed);
     } catch (failure) {
       const denied = failure instanceof LlpApiError && failure.status === 404;
       if (denied) setDraft(undefined);
@@ -221,11 +235,35 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
             {partners.map((partner, index) => {
               const change = pending.get(partner.id);
               const values = change && change.op !== "remove" ? change.fields : {};
+              const choices = change?.op === "edit" ? change.identityAcceptances ?? {} : {};
               const role = values.role ?? partner.fields.role?.value ?? "";
               const canUpload = partner.fields.role?.value === "designatedPartner" && role === "designatedPartner";
-              const update = (key: string, value: string) => setPartner({
-                id: partner.id, op: change?.op === "add" ? "add" : "edit", fields: { ...values, [key]: value },
-              });
+              function update(key: string, value: string) {
+                const fields = { ...values, [key]: value };
+                if (change?.op === "add") {
+                  setPartner({ id: partner.id, op: "add", fields });
+                  return;
+                }
+                const next = key === "role" && value !== "designatedPartner" ? {} : { ...choices };
+                delete next[key];
+                setPartner({ id: partner.id, op: "edit", fields, identityAcceptances: next });
+              }
+
+              function selectSuggestion(key: string, choice: IdentityChoice) {
+                const fields = { ...values };
+                delete fields[key];
+                setPartner({
+                  id: partner.id, op: "edit", fields,
+                  identityAcceptances: { ...choices, [key]: choice },
+                });
+              }
+
+              function undoSuggestion(key: string) {
+                const next = { ...choices };
+                delete next[key];
+                if (!Object.keys(next).length && !Object.keys(values).length) clearPartner(partner.id);
+                else setPartner({ id: partner.id, op: "edit", fields: values, identityAcceptances: next });
+              }
               return (
                 <MKBox key={partner.id} sx={{ border: "1px solid", borderColor: "divider", borderRadius: 3, p: { xs: 2, md: 3 } }}>
                   <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
@@ -245,7 +283,7 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                     <MenuItem value="designatedPartner">{copy.roles.designatedPartner}</MenuItem>
                   </MKInput>
                   <Fields definitions={partnerFields} saved={partner.fields} edits={values}
-                    disabled={disabled} onEdit={update} />
+                    suggestions={choices} disabled={disabled} onEdit={update} onUndo={undoSuggestion} />
                   {canUpload && (
                     <MKBox mt={3}>
                       <MKTypography component="h4" variant="h6">{copy.documents}</MKTypography>
@@ -254,7 +292,12 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                         {identitySlots.map((slot) => (
                           <Grid item xs={12} sm={6} key={slot.type}>
                             <IdentityUpload user={user} draftId={id} partnerId={partner.id}
-                              document={slot} readOnly={readOnly} />
+                              document={slot} readOnly={readOnly}
+                              review={{
+                                saved: partner.fields, selected: choices, revision: draft.revision,
+                                disabled: disabled || needsReload,
+                                onSelect: selectSuggestion, onUndo: undoSuggestion, onReload: reload,
+                              }} />
                           </Grid>
                         ))}
                       </Grid>
