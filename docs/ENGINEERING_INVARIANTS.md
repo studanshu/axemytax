@@ -506,3 +506,20 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   partner and post-submission quarantine, applied-run registry.
 - `UNVERIFIED` Invitations are hashed-token + verified-email +
   transactional claim; no self-signup into an application.
+
+## Phase 1 staging frontend routing
+
+- The opt-in `vercel.staging.json` config maps same-origin `/api/*` to
+  the fixed `axemytax-api` Cloud Run service in `axemytax-staging`,
+  preserving the `/api/` prefix and the remaining path. The static
+  frontend config adds no credentials. The backend verifies Firebase ID
+  tokens and authorizes access independently of the proxy.
+- The existing root `vercel.json` remains the production config. For the
+  manual staging preview, from the frontend repository root linked to
+  the intended Vercel project, use
+  `vercel deploy --local-config vercel.staging.json` (Preview target).
+  The matching Cloud Run deployment is in
+  [axemytax-api PR #2](https://github.com/studanshu/axemytax-api/pull/2).
+  Its hostname is derived from the registered staging project number,
+  service name, and region. Deployed routing and token forwarding
+  are UNVERIFIED until the end-to-end staging pass.
