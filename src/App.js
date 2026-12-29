@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { llpStagingEnabled } from "api/llpStaging";
 
 // react-router components
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -81,15 +82,22 @@ export default function App() {
   return (
     <ThemeProvider theme={theme}>
       <QueryClientProvider client={queryClient}>
-        <AnalyticsProvider
-          trackingId={process.env.REACT_APP_GA_TRACKING_ID}
-          debug={process.env.NODE_ENV === "development"}
-        >
-          <EventTrackingProvider>
+        {llpStagingEnabled ? (
+          <>
             <CssBaseline />
             <AppRoutes />
-          </EventTrackingProvider>
-        </AnalyticsProvider>
+          </>
+        ) : (
+          <AnalyticsProvider
+            trackingId={process.env.REACT_APP_GA_TRACKING_ID}
+            debug={process.env.NODE_ENV === "development"}
+          >
+            <EventTrackingProvider>
+              <CssBaseline />
+              <AppRoutes />
+            </EventTrackingProvider>
+          </AnalyticsProvider>
+        )}
       </QueryClientProvider>
     </ThemeProvider>
   );

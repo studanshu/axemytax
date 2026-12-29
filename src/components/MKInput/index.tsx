@@ -25,7 +25,8 @@ export interface MKInputProps extends Omit<TextFieldProps, "error"> {
 
 const MKInput = forwardRef<HTMLDivElement, MKInputProps>(
   ({ error = false, success = false, disabled = false, ...rest }, ref) => (
-    <MKInputRoot {...rest} ref={ref} ownerState={{ error, success, disabled }} />
+    <MKInputRoot {...rest} ref={ref} disabled={disabled} error={error}
+      ownerState={{ error, success, disabled }} />
   )
 );
 

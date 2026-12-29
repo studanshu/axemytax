@@ -3,7 +3,18 @@
   "git": {
     "deploymentEnabled": false
   },
+  "buildCommand": "test \"$VERCEL_ENV\" = preview && CI=false REACT_APP_LLP_STAGING=true ./node_modules/.bin/react-scripts build",
+  "headers": [
+    {
+      "source": "/llp-application",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/llp-application",
+      "destination": "/index.html"
+    },
     {
       "source": "/api/:path*",
       "destination": "https://axemytax-api-110958965629.asia-south1.run.app/api/:path*"

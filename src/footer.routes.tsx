@@ -8,6 +8,8 @@ import MKTypography from "./components/MKTypography";
 
 // Images
 import { routeDict } from "routeDict";
+import { llpStagingEnabled } from "api/llpStaging";
+import { llpFormData } from "assets/data/LLPApplication";
 import EXTERNAL_LINKS from "constants/externalLinks";
 import logoCT from "./assets/images/default/axemytax-logo-transparent.png";
 import type { FooterRoutes } from "types/route.types";
@@ -59,6 +61,10 @@ const footerRoutes: FooterRoutes = {
       name: "help & support",
       items: [
         { name: "contact us", href: routeDict["Contact"] as string },
+        ...(llpStagingEnabled ? [{
+          name: llpFormData.copy.routeName,
+          href: routeDict["More"][llpFormData.copy.routeName] as string,
+        }] : []),
         { name: "upload documents", href: routeDict["More"]["Upload Documents"] as string },
         {
           name: "knowledge center",

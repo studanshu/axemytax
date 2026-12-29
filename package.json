@@ -26,6 +26,7 @@
     "ajv-keywords": "^5.1.0",
     "axios": "^1.7.7",
     "chroma-js": "2.1.2",
+    "firebase": "13.5.1",
     "flatpickr": "4.6.9",
     "libphonenumber-js": "^1.12.34",
     "prop-types": "15.7.2",
@@ -53,7 +54,7 @@
   },
   "scripts": {
     "start": "react-scripts start",
-    "build": "cross-env CI=false react-scripts build",
+    "build": "cross-env CI=false REACT_APP_LLP_STAGING=false react-scripts build",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
     "install:clean": "rm -rf node_modules/ && rm -rf package-lock.json && npm install && npm start",

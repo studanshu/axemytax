@@ -31,6 +31,8 @@ import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
 import WorkOutlineIcon from "@mui/icons-material/WorkOutline";
 import RssFeedIcon from "@mui/icons-material/RssFeed";
 import { lazy, Suspense } from "react";
+import { llpDraftPath, llpStagingEnabled } from "api/llpStaging";
+import { llpFormData } from "assets/data/LLPApplication";
 
 // // Pages
 import { DocumentUploadData } from "assets/data/DocumentUpload";
@@ -61,6 +63,7 @@ import ConsultingRoutes from "./routes/ConsultingRoutes";
 import OthersRoutes from "./routes/OthersRoutes";
 
 // Lazy load to avoid circular dependency
+const LLPApplication = lazy(() => import("pages/LLPApplication"));
 const DocumentUpload = lazy(() => import("pages/DocumentUpload"));
 const BlogOverview = lazy(() => import("pages/BlogOverview/BlogOverview"));
 const ComplianceCalendarPage = lazy(() => import("pages/ComplianceCalendar/index"));
@@ -107,6 +110,16 @@ const routes: Route[] = [
     icon: <MoreHorizIcon />,
     route: "",
     collapse: [
+      ...(llpStagingEnabled ? [{
+        name: llpFormData.copy.routeName,
+        icon: <CloudUploadOutlined />,
+        route: llpDraftPath,
+        component: (
+          <PageContextProvider dict={{ name: "LLPApplication" }}>
+            <Suspense fallback={null}><LLPApplication /></Suspense>
+          </PageContextProvider>
+        ),
+      }] : []),
       {
         name: "Upload Documents",
         icon: <CloudUploadOutlined />,
