@@ -17,6 +17,7 @@ function remainingFields(saved: FieldRecords, pending: FieldEdits): FieldEdits {
 export function rebaseEdits(draft: Draft, pending: DraftEdits) {
   const byId = new Map(draft.partners.map((partner) => [partner.id, partner]));
   let unavailable = false;
+  let reviewAgain = false;
   const partners = pending.partners.flatMap<PartnerEdit>((change) => {
     const saved = byId.get(change.id);
     if (change.op === "remove") return saved ? [change] : [];
@@ -25,8 +26,18 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits) {
       unavailable = true;
       return [];
     }
-    const fields = remainingFields(saved.fields, change.fields);
+    const manual = { ...change.fields };
+    if (change.op === "edit" && change.identityAcceptances) {
+      for (const [key, choice] of Object.entries(change.identityAcceptances)) {
+        const field = saved.fields[key];
+        const committed = field?.source === "confirmed" && field.value === choice.value &&
+          field.provenance?.jobId === choice.jobId && field.provenance?.type === choice.type;
+        if (committed) delete manual[key];
+        else reviewAgain = true;
+      }
+    }
+    const fields = remainingFields(saved.fields, manual);
     return Object.keys(fields).length ? [{ id: change.id, op: "edit", fields }] : [];
   });
-  return { edits: { fields: remainingFields(draft.fields, pending.fields), partners }, unavailable };
+  return { edits: { fields: remainingFields(draft.fields, pending.fields), partners }, unavailable, reviewAgain };
 }

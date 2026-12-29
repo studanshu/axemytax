@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { uploadIdentity } from "../src/api/llpDraft.ts";
+import { saveDraft, uploadIdentity } from "../src/api/llpDraft.ts";
 import { rebaseEdits } from "../src/api/llpDraftEdits.ts";
 
 const record = (value, source = "manual") => ({ value, source, revision: 1 });
@@ -20,6 +20,7 @@ test("lost save response reconciles committed adds and clears without repeating 
   assert.deepEqual(rebaseEdits(draft, pending), {
     edits: { fields: { mainObjects: "New draft text" }, partners: [] },
     unavailable: false,
+    reviewAgain: false,
   });
 });
 
@@ -38,6 +39,7 @@ test("reload preserves an explicit clear against a new extracted value and never
   assert.deepEqual(rebaseEdits(draft, pending), {
     edits: { fields: {}, partners: [{ id: "active-partner", op: "edit", fields: { name: "" } }] },
     unavailable: true,
+    reviewAgain: false,
   });
 });
 
@@ -70,4 +72,51 @@ test("upload retry uses the same raw bytes and sequence, and rejects a mismatche
     assert.equal(options.headers.get("If-Match"), '"3"');
     assert.equal(options.headers.get("X-Aadhaar-Masked"), "true");
   }
+});
+
+test("reload keeps manual edits and asks for fresh review of an unsaved acceptance", () => {
+  const pending = {
+    fields: {},
+    partners: [{
+      id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" },
+      identityAcceptances: {
+        name: { type: "pan", jobId: "previous-job", sequence: 1, value: "Candidate" },
+      },
+    }],
+  };
+  const draft = { fields: {}, partners: [{ id: "partner", fields: {} }] };
+  assert.deepEqual(rebaseEdits(draft, pending), {
+    edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" } }] },
+    unavailable: false, reviewAgain: true,
+  });
+  draft.partners[0].fields.name = {
+    source: "confirmed", value: "Candidate", provenance: { type: "pan", jobId: "previous-job" },
+  };
+  assert.deepEqual(rebaseEdits(draft, pending), {
+    edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { fatherName: "" } }] },
+    unavailable: false, reviewAgain: false,
+  });
+});
+
+test("confirmation sends slot identity without sending candidate display text", async (t) => {
+  const user = { getIdToken: async () => "test-token" };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ revision: 8 }));
+  await saveDraft(user, { id: "application", revision: 7 }, {
+    fields: {},
+    partners: [{
+      id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" },
+      identityAcceptances: {
+        name: { type: "pan", jobId: "selected-job", sequence: 1, value: "Display text" },
+      },
+    }],
+  });
+  const [, options] = fetch.mock.calls[0].arguments;
+  assert.deepEqual(JSON.parse(options.body), {
+    revision: 7,
+    fields: {},
+    partners: [{
+      id: "partner", op: "edit", fields: { fatherName: null },
+      identityAcceptances: { name: { type: "pan", jobId: "selected-job", sequence: 1 } },
+    }],
+  });
 });
