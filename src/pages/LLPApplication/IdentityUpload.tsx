@@ -7,13 +7,10 @@ import Stack from "@mui/material/Stack";
 import MKBox from "components/MKBox";
 import MKButton from "components/MKButton";
 import MKTypography from "components/MKTypography";
-import { getSlot, LlpApiError, uploadIdentity } from "api/llpDraft";
+import { getSlot, LlpApiError, llpSlotQueryKey, uploadIdentity } from "api/llpDraft";
 import type { PendingUpload } from "api/llpDraft";
 import type { LlpSlot } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
-
-import IdentityReview from "pages/LLPApplication/IdentityReview";
-import type { ReviewControls } from "pages/LLPApplication/IdentityReview";
 
 const activeStatuses = new Set(["queued", "uploaded", "processing", "awaiting-agent"]);
 const maxSize = 4 * 1024 * 1024;
@@ -24,20 +21,19 @@ const extensions: Record<string, string> = {
 const allowedMime = new Set(Object.values(extensions));
 
 export default function IdentityUpload({
-  user, draftId, partnerId, document, readOnly, review,
+  user, draftId, partnerId, document, readOnly,
 }: {
   user: User;
   draftId: string;
   partnerId: string;
   document: LlpSlot;
   readOnly: boolean;
-  review: ReviewControls;
 }) {
   const { copy } = llpFormData;
   const queryClient = useQueryClient();
   const { type, label } = document;
   const slot = { draftId, partnerId, type };
-  const queryKey = ["llp-slot", user.uid, draftId, partnerId, type];
+  const queryKey = llpSlotQueryKey(user.uid, slot);
   const maskedSlot = type === "masked-aadhaar";
   const [watchUntil, setWatchUntil] = useState(() => Date.now() + pollWindow);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -128,9 +124,6 @@ export default function IdentityUpload({
         <MKTypography variant="body2" color="error">
           {copy.uploadErrors[current.reason ?? ""] ?? copy.processingFailed}
         </MKTypography>
-      )}
-      {current?.status === "review" && !status.isError && !uploading && (
-        <IdentityReview type={type} status={current} controls={review} />
       )}
       {!readOnly && (
         <>

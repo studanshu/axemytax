@@ -87,7 +87,10 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
         : {
           id: partner.id,
           op: partner.op,
-          fields: normalize(partner.fields),
+          fields: normalize(partner.op === "edit" && partner.identityAcceptances
+            ? Object.fromEntries(Object.entries(partner.fields)
+              .filter(([key]) => !Object.hasOwn(partner.identityAcceptances!, key)))
+            : partner.fields),
           ...(partner.op === "edit" && partner.identityAcceptances && {
             identityAcceptances: Object.fromEntries(
               Object.entries(partner.identityAcceptances).map(([key, { type, jobId, sequence }]) => [
@@ -123,6 +126,9 @@ export type PendingUpload = {
   aadhaarMasked: boolean;
 };
 type Slot = { draftId: string; partnerId: string; type: SlotType };
+
+export const llpSlotQueryKey = (uid: string, { draftId, partnerId, type }: Slot) =>
+  ["llp-slot", uid, draftId, partnerId, type] as const;
 
 function slotPath(slot: Slot) {
   return `${draftPath(slot.draftId)}/partners/${slot.partnerId}/documents/${slot.type}`;

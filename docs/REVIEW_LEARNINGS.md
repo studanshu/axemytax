@@ -1007,3 +1007,12 @@ one would be fabrication.
   pending document choice. The draft save still verifies the slot on
   the server, and reload discards unapplied choices while retaining
   manual edits. Phase 8 should exercise replacement after selection.
+
+### 2026-12-28 — Preserve the manual comparison value until save
+
+- **Finding:** Choosing a document suggestion could erase an unsaved
+  manual value before the owner had finished comparing the options.
+- **Prevention:** Keep the manual edit as the comparison baseline and
+  omit it from the save payload while a document choice is selected.
+  Reload discards the manual alternative only when it finds the same
+  confirmation saved. The draft contract regression covers both outcomes.

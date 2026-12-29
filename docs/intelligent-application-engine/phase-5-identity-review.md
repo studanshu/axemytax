@@ -1,12 +1,14 @@
 # Phase 5 LLP identity review
 
-Review identity suggestions in the same LLP draft, under each designated
-partner's document slots. Choose **Use suggestion** to fill the matching
-partner field for the next save. Check the printed value and any warning
-about low confidence, a supplemental page, or conflicting documents.
-When two current documents disagree, each slot shows its own candidate.
-Use the partner field to enter a correction or to supply missing values.
-**Undo selection** restores the saved field until another edit is made.
+1. **Upload documents** shows the draft fields and every designated
+   partner's upload slots. Save newly added partners before uploading.
+   Choose **Continue to review** when ready. Upload status continues to
+   update while the review screen is open.
+2. **Review document values** groups candidates by partner and field.
+   Compare the values and their document sources and select one value
+   per field, or keep the current draft value. Use **Back to uploads**
+   to enter a correction or replace a file. Moving between screens
+   preserves pending selections and draft edits.
 
 **Save draft** confirms selected suggestions and saves ordinary edits
 together. The server copies the value from the current review job and

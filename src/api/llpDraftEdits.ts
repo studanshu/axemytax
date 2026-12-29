@@ -26,14 +26,17 @@ export function rebaseEdits(draft: Draft, pending: DraftEdits) {
       unavailable = true;
       return [];
     }
+    const manual = { ...change.fields };
     if (change.op === "edit" && change.identityAcceptances) {
-      reviewAgain ||= Object.entries(change.identityAcceptances).some(([key, choice]) => {
+      for (const [key, choice] of Object.entries(change.identityAcceptances)) {
         const field = saved.fields[key];
-        return field?.source !== "confirmed" || field.value !== choice.value ||
-          field.provenance?.jobId !== choice.jobId || field.provenance?.type !== choice.type;
-      });
+        const committed = field?.source === "confirmed" && field.value === choice.value &&
+          field.provenance?.jobId === choice.jobId && field.provenance?.type === choice.type;
+        if (committed) delete manual[key];
+        else reviewAgain = true;
+      }
     }
-    const fields = remainingFields(saved.fields, change.fields);
+    const fields = remainingFields(saved.fields, manual);
     return Object.keys(fields).length ? [{ id: change.id, op: "edit", fields }] : [];
   });
   return { edits: { fields: remainingFields(draft.fields, pending.fields), partners }, unavailable, reviewAgain };

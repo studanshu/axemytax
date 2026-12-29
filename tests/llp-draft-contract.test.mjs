@@ -78,7 +78,7 @@ test("reload keeps manual edits and asks for fresh review of an unsaved acceptan
   const pending = {
     fields: {},
     partners: [{
-      id: "partner", op: "edit", fields: { fatherName: "" },
+      id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" },
       identityAcceptances: {
         name: { type: "pan", jobId: "previous-job", sequence: 1, value: "Candidate" },
       },
@@ -86,8 +86,15 @@ test("reload keeps manual edits and asks for fresh review of an unsaved acceptan
   };
   const draft = { fields: {}, partners: [{ id: "partner", fields: {} }] };
   assert.deepEqual(rebaseEdits(draft, pending), {
-    edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { fatherName: "" } }] },
+    edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" } }] },
     unavailable: false, reviewAgain: true,
+  });
+  draft.partners[0].fields.name = {
+    source: "confirmed", value: "Candidate", provenance: { type: "pan", jobId: "previous-job" },
+  };
+  assert.deepEqual(rebaseEdits(draft, pending), {
+    edits: { fields: {}, partners: [{ id: "partner", op: "edit", fields: { fatherName: "" } }] },
+    unavailable: false, reviewAgain: false,
   });
 });
 
@@ -97,7 +104,7 @@ test("confirmation sends slot identity without sending candidate display text", 
   await saveDraft(user, { id: "application", revision: 7 }, {
     fields: {},
     partners: [{
-      id: "partner", op: "edit", fields: { fatherName: "" },
+      id: "partner", op: "edit", fields: { fatherName: "", name: "Manual alternative" },
       identityAcceptances: {
         name: { type: "pan", jobId: "selected-job", sequence: 1, value: "Display text" },
       },
