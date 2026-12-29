@@ -149,6 +149,14 @@ export const copy = {
   reviewUnavailable: "Go back and add a partner to upload their documents.",
   reviewNoDocuments: "No documents yet for this partner. Go back to uploads to add identity documents.",
   panFromDocument: "PAN will appear here from this partner’s identity documents.",
+  // Partner-level document-processing status (backend field pending;
+  // rendered only when the draft carries a known value).
+  partnerProcessing: {
+    processing: "Documents processing…",
+    partial: "Some documents processed; others still need attention.",
+    complete: "Documents processed.",
+    "conflicts-pending": "Documents disagree — review the values below.",
+  } as Record<string, string>,
   autoSaveFailed: "This partner’s details could not be saved, so the upload did not start. Check the details above and try the upload again.",
   leaveBlank: "Keep blank",
   changedSelection: "Selected document changed. Choose a current value or keep the draft value.",

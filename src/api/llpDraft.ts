@@ -8,7 +8,27 @@ export type FieldRecord = {
 };
 export type FieldRecords = Record<string, FieldRecord | undefined>;
 export type FieldEdits = Record<string, string>;
-export type Partner = { id: string; generation: number; fields: FieldRecords };
+/**
+ * Partner-level identity-processing status, as discussed for the
+ * backend (processing / partial / complete / conflicts-pending). The
+ * backend does not send it yet (axemytax-api PR #10 has no such field),
+ * so this is tolerant consumption: when a draft partner carries a
+ * known `processingStatus` it is rendered on the partner card/review;
+ * absent, unknown, or malformed values are dropped and the draft loads
+ * exactly as today. If the backend adopts a different field name or
+ * shape, only this projection changes.
+ */
+export type PartnerProcessingStatus =
+  "processing" | "partial" | "complete" | "conflicts-pending";
+export const partnerProcessingStatuses = new Set<string>([
+  "processing", "partial", "complete", "conflicts-pending",
+]);
+export type Partner = {
+  id: string;
+  generation: number;
+  fields: FieldRecords;
+  processingStatus?: PartnerProcessingStatus;
+};
 export type Draft = {
   id: string;
   status: string;
@@ -264,7 +284,13 @@ export function projectDraft(result: unknown, id: string): Draft {
     const partnerFields = projectFieldRecords(partner.fields);
     if (!partnerFields) return fail();
     seen.add(partner.id);
-    partners.push({ id: partner.id, generation: partner.generation as number, fields: partnerFields });
+    partners.push({
+      id: partner.id, generation: partner.generation as number, fields: partnerFields,
+      ...(typeof partner.processingStatus === "string" &&
+        partnerProcessingStatuses.has(partner.processingStatus)
+        ? { processingStatus: partner.processingStatus as PartnerProcessingStatus }
+        : {}),
+    });
   }
   return {
     id, status: result.status, revision: result.revision as number, fields, partners,

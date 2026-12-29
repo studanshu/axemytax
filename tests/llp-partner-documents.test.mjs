@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { listDrafts, projectDraftList, saveDraft } from "../src/api/llpDraft.ts";
 import {
-  createSaveGate, ensurePartnerSavedBeforeUpload, restoreEdits,
+  createSaveUploadCoordinator, ensurePartnerSavedBeforeUpload, restoreEdits,
 } from "../src/api/llpDraftEdits.ts";
 import {
   identitySlots, panField, partnerFields, partnerReviewFields,
@@ -28,7 +28,7 @@ test("identity documents render on every partner card, not only saved designated
   // A just-added partner is part of the rendered partners list (pending
   // add with empty saved fields), so its card — documents included —
   // exists before any save.
-  assert.match(editor, /change\.op === "add" \? \[\{ id: change\.id, fields: \{\} \}\]/);
+  assert.match(editor, /change\.op === "add" && !draftPartnerIds\.has\(change\.id\) \? \[\{ id: change\.id, fields: \{\} \}\]/);
   // Role is not consulted for document visibility: changing role no
   // longer clears document selections either.
   assert.doesNotMatch(editor, /value !== "designatedPartner" \? \{\}/);
@@ -110,14 +110,14 @@ test("auto-save runs before the first upload only for unsaved partners", async (
 });
 
 test("a failed silent save aborts the upload and releases the gate for retry", async () => {
-  const gate = createSaveGate();
+  const coordinator = createSaveUploadCoordinator();
   let attempts = 0;
   const order = [];
   const tryUpload = async () => {
     const ready = await ensurePartnerSavedBeforeUpload({
       partnerId: "new-1",
       savedPartnerIds: [],
-      save: () => gate.run(async () => {
+      save: () => coordinator.runSave(async () => {
         attempts += 1;
         order.push(`save:${attempts}`);
         return attempts > 1; // first save fails, retry succeeds
@@ -128,16 +128,16 @@ test("a failed silent save aborts the upload and releases the gate for retry", a
   };
   assert.equal(await tryUpload(), false);
   assert.deepEqual(order, ["save:1"]); // upload never started
-  assert.equal(gate.busy, false);
+  assert.equal(coordinator.saveBusy, false);
   assert.equal(await tryUpload(), true);
   assert.deepEqual(order, ["save:1", "save:2", "upload"]);
 });
 
 test("concurrent slot uploads join one silent save, never parallel PATCHes", async () => {
-  const gate = createSaveGate();
+  const coordinator = createSaveUploadCoordinator();
   let saves = 0;
   let release;
-  const save = () => gate.run(async () => {
+  const save = () => coordinator.runSave(async () => {
     saves += 1;
     await new Promise((resolve) => { release = resolve; });
     return true;
@@ -156,12 +156,13 @@ test("concurrent slot uploads join one silent save, never parallel PATCHes", asy
 test("editor wiring: silent save shares the manual save path and surfaces failure", () => {
   const editor = source("src/pages/LLPApplication/DraftEditor.tsx");
   // One performSave for Save button (not silent) and auto-save (silent),
-  // both through the single-flight gate.
-  assert.match(editor, /saveGateRef\.current\.run\(\(\) => performSave\(edits, false\)\)/);
+  // both through the shared save/upload coordinator.
+  assert.match(editor, /coordinatorRef\.current\.runSave\(\s*\(\) => performSave\(retainedRef\.current\.edits, false\)\)/);
   assert.match(editor, /performSave\(retainedRef\.current\.edits, true\)/);
-  // Auto-save waits out an actively-sending upload instead of saving
-  // mid-PUT (B2), and verifies the partner actually landed in the draft.
-  assert.match(editor, /Object\.values\(uploadsRef\.current\)\.includes\("uploading"\)/);
+  // Upload execution runs inside the same coordinator, so a save and a
+  // PUT never overlap in either order (B2), and the editor verifies the
+  // partner actually landed in the draft after the silent save.
+  assert.match(editor, /coordinatorRef\.current\.runUpload\(task\)/);
   assert.match(editor, /draftRef\.current\?\.partners\.some/);
   assert.match(editor, /copy\.autoSaveFailed/);
   // The slot aborts on a failed silent save and keeps the chosen file.
@@ -267,21 +268,26 @@ test("draft list projection is tolerant on shape, strict on identity", () => {
 
 test("homepage auto-loads saved drafts with resume, empty, loading and error states", () => {
   const index = source("src/pages/LLPApplication/index.tsx");
-  assert.match(index, /listDrafts\(user\)/);
-  assert.match(index, /copy\.loadingDrafts/);
-  assert.match(index, /copy\.noDrafts/);
-  assert.match(index, /copy\.draftsFailed/);
-  assert.match(index, /copy\.retryDrafts/);
-  assert.match(index, /onClick=\{\(\) => open\(summary\.id\)\}/);
-  assert.match(index, /copy\.lastUpdated\(new Date\(summary\.updatedAt\)\.toLocaleString\(\)\)/);
-  assert.match(index, /listDrafts\(user, \{ cursor: nextCursor \}\)/);
+  const list = source("src/pages/LLPApplication/SavedDraftsList.tsx");
+  assert.match(list, /listDrafts\(user\)/);
+  assert.match(list, /copy\.loadingDrafts/);
+  assert.match(list, /copy\.noDrafts/);
+  assert.match(list, /copy\.draftsFailed/);
+  assert.match(list, /copy\.retryDrafts/);
+  assert.match(list, /onClick=\{\(\) => onOpen\(summary\.id\)\}/);
+  assert.match(list, /copy\.lastUpdated\(new Date\(summary\.updatedAt\)\.toLocaleString\(\)\)/);
+  assert.match(list, /listDrafts\(user, \{ cursor: nextCursor \}\)/);
   // Load-more is offered whenever nextCursor exists, even after a short
   // page, and a list 404 (unauthenticated per contract) maps to re-sign-in.
-  assert.match(index, /\{nextCursor && \(/);
-  assert.match(index, /failure\.status === 404/);
-  // The list loads only on the homepage, not while a draft is open, and
-  // the manual link/ID form remains as the secondary path below it.
-  assert.match(index, /if \(!onHomepage\) return undefined;/);
-  assert.ok(index.indexOf("copy.savedDrafts") < index.indexOf("copy.reopen"));
+  // Load more renders whenever a cursor exists, independent of the
+  // returned row count (empty page + cursor is not "no drafts").
+  assert.match(list, /\{summaries !== undefined && nextCursor && \(/);
+  assert.match(list, /summaries\.length === 0 && !nextCursor/);
+  assert.match(list, /failure\.status === 404/);
+  // The list loads only on the homepage, not while a draft is open (the
+  // editor branch returns first, so returning remounts and refetches),
+  // and the manual link/ID form remains as the secondary path below it.
+  assert.match(index, /<SavedDraftsList user=\{user\} creating=\{creating\} onOpen=\{open\} \/>/);
+  assert.ok(index.indexOf("<SavedDraftsList") < index.indexOf("copy.reopen"));
   assert.match(index, /copy\.draftLink/);
 });

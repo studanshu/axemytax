@@ -19,7 +19,8 @@ const extensions: Record<string, string> = {
 const allowedMime = new Set(Object.values(extensions));
 
 export default function IdentityUpload({
-  user, draftId, partnerId, document, readOnly, savedPartner, onBeforeUpload, onActivityChange,
+  user, draftId, partnerId, document, readOnly, savedPartner, onBeforeUpload,
+  coordinateUpload, onActivityChange,
 }: {
   user: User;
   draftId: string;
@@ -34,8 +35,18 @@ export default function IdentityUpload({
   savedPartner: boolean;
   /** Resolves false when the silent save failed; the upload then aborts. */
   onBeforeUpload: () => Promise<boolean>;
-  /** Lifts in-flight/unresolved upload state to the editor registry (B2). */
-  onActivityChange: (key: string, activity: "uploading" | "unresolved" | undefined) => void;
+  /**
+   * Runs the upload execution (sequence read + PUT) inside the editor's
+   * shared save/upload coordination: it queues behind any save already
+   * queued or running — including another partner's silent auto-save —
+   * instead of PUTting mid-save, and a later save queues behind it.
+   */
+  coordinateUpload: <T>(task: () => Promise<T>) => Promise<T>;
+  /** Lifts preparing/in-flight/unresolved upload state to the editor registry (B2). */
+  onActivityChange: (
+    key: string,
+    activity: "preparing" | "uploading" | "unresolved" | undefined,
+  ) => void;
 }) {
   const { copy } = llpFormData;
   const queryClient = useQueryClient();
@@ -78,8 +89,9 @@ export default function IdentityUpload({
   const unresolved = Boolean(pending && !accepted && (retry || !current));
   const activityKey = `${partnerId}:${type}`;
   useEffect(() => {
-    onActivityChange(activityKey, uploading ? "uploading" : unresolved ? "unresolved" : undefined);
-  }, [activityKey, onActivityChange, uploading, unresolved]);
+    onActivityChange(activityKey,
+      uploading ? "uploading" : preparing ? "preparing" : unresolved ? "unresolved" : undefined);
+  }, [activityKey, onActivityChange, preparing, uploading, unresolved]);
   useEffect(() => () => onActivityChange(activityKey, undefined), [activityKey, onActivityChange]);
 
   function choose(file: File | undefined) {
@@ -104,62 +116,77 @@ export default function IdentityUpload({
     if (!retry && !selection) return;
     sendingRef.current = true;
     setError("");
-    // First upload for an unsaved partner: silently save the partner (the
-    // editor surfaces any save error) before touching the slot, then read
-    // the slot sequence the backend now holds for it. The chosen file is
-    // kept on failure so the same upload can be retried.
+    // Register preparation in the editor registry synchronously, before
+    // any await: navigation/removal/submission/manual-save guards must
+    // see this upload from the click, through the silent save (which
+    // clears the pending edits that were the only other unsaved-work
+    // signal), until the PUT takes over as "uploading".
+    onActivityChange(activityKey, "preparing");
     setPreparing(true);
-    let slotStatus = current;
     try {
+      // First upload for an unsaved partner: silently save the partner
+      // (the editor surfaces any save error) before touching the slot.
+      // The chosen file is kept on failure so the same upload can be
+      // retried. Preparation itself holds no upload coordination, so
+      // the silent save can run; execution below queues behind any
+      // other save still in flight.
       if (!(await onBeforeUpload())) {
         setError(copy.autoSaveFailed);
-        sendingRef.current = false;
         return;
       }
-      if (!slotStatus) {
-        slotStatus = await getSlot(user, slot);
-        queryClient.setQueryData(queryKey, slotStatus);
-      }
+      await coordinateUpload(async () => {
+        // Read the slot sequence the backend now holds (an unsaved
+        // partner had no status to read) inside the coordination, so
+        // no save can interleave between the sequence read and the PUT.
+        let slotStatus = current;
+        if (!slotStatus) {
+          try {
+            slotStatus = await getSlot(user, slot);
+            queryClient.setQueryData(queryKey, slotStatus);
+          } catch (failure) {
+            setError(isAuthError(failure) ? copy.sessionExpired : copy.autoSaveFailed);
+            return;
+          }
+        }
+        const upload = retry ?? (selection && {
+          ...selection,
+          id: crypto.randomUUID(),
+          sequence: slotStatus.sequence,
+          aadhaarMasked: maskedSlot && confirmed,
+        });
+        if (!upload) return;
+        setUploading(true);
+        setPreparing(false);
+        setPending(upload);
+        setSelection(undefined);
+        setError("");
+        try {
+          await queryClient.cancelQueries({ queryKey, exact: true });
+          const receipt = await uploadIdentity(user, slot, upload);
+          queryClient.setQueryData(queryKey, receipt);
+          setPending(undefined);
+          setConfirmed(false);
+        } catch (failure) {
+          if (failure instanceof LlpApiError && failure.status >= 400 && failure.status < 500 &&
+              failure.status !== 408 && failure.status !== 429) {
+            setError(isAuthError(failure) ? copy.sessionExpired
+              : copy.uploadErrors[failure.code] ?? copy.processingFailed);
+            setPending(undefined);
+            if (failure.status === 409) {
+              await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+              await status.refetch();
+            }
+          } else {
+            await status.refetch();
+          }
+        } finally {
+          setUploading(false);
+        }
+      });
     } catch (failure) {
       setError(isAuthError(failure) ? copy.sessionExpired : copy.autoSaveFailed);
-      sendingRef.current = false;
-      return;
     } finally {
       setPreparing(false);
-    }
-    const upload = retry ?? (selection && {
-      ...selection,
-      id: crypto.randomUUID(),
-      sequence: slotStatus.sequence,
-      aadhaarMasked: maskedSlot && confirmed,
-    });
-    if (!upload) { sendingRef.current = false; return; }
-
-    setUploading(true);
-    setPending(upload);
-    setSelection(undefined);
-    setError("");
-    try {
-      await queryClient.cancelQueries({ queryKey, exact: true });
-      const receipt = await uploadIdentity(user, slot, upload);
-      queryClient.setQueryData(queryKey, receipt);
-      setPending(undefined);
-      setConfirmed(false);
-    } catch (failure) {
-      if (failure instanceof LlpApiError && failure.status >= 400 && failure.status < 500 &&
-          failure.status !== 408 && failure.status !== 429) {
-        setError(isAuthError(failure) ? copy.sessionExpired
-          : copy.uploadErrors[failure.code] ?? copy.processingFailed);
-        setPending(undefined);
-        if (failure.status === 409) {
-          await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
-          await status.refetch();
-        }
-      } else {
-        await status.refetch();
-      }
-    } finally {
-      setUploading(false);
       sendingRef.current = false;
     }
   }

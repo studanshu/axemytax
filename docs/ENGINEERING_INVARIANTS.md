@@ -700,3 +700,38 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   link/ID form is secondary. List responses are bounded projections;
   malformed pages fail closed. Enforced by `listDrafts`/
   `projectDraftList` in `llpDraft.ts` and `index.tsx`.
+- Save/upload coordination is shared, not per-slot: a preparing upload
+  (Upload click → silent save → sequence read → PUT) is registered in
+  the editor activity registry from preparation start, so navigation,
+  partner removal/role, submission and manual-save guards see it even
+  after the silent save clears the pending edits. Saves (manual and
+  silent, single-flight joined) and upload execution (sequence read +
+  PUT) never overlap in either order — an existing partner's upload
+  clicked during another partner's auto-save queues behind the save,
+  and a save requested mid-PUT queues behind the PUTs with writer
+  preference; uploads still run parallel to each other. A pending
+  partner add already present in the saved draft never renders a
+  second card (duplicate keys would remount its slots and drop their
+  preparing activity). Enforced by `createSaveUploadCoordinator` and
+  the `preparing` activity in `llpDraftEdits.ts`, `IdentityUpload.tsx`
+  (synchronous registration, coordinated execution) and
+  `DraftEditor.tsx`. Verified by `tests/llp-pr14-review-fixes.test.mjs`
+  (interleavings with an overlap detector, guard predicates) and the
+  component tests in `src/pages/LLPApplication/llpReviewFixes.test.tsx`;
+  live browser/auth/upload UNVERIFIED.
+- Saved-drafts pagination never strands drafts behind a cursor: Load
+  more renders whenever `nextCursor` exists, independent of how many
+  rows the page returned (an empty page means revoked memberships were
+  filtered, not that no drafts exist), and "No saved drafts" shows
+  only for an empty page with no cursor. Enforced by
+  `SavedDraftsList.tsx`; verified by the empty-first-page component
+  test (empty page + cursor → Load more → draft reachable/resumable).
+- Partner-level processing status is consumed tolerantly until the
+  backend contract lands: a known `processingStatus`
+  (processing/partial/complete/conflicts-pending) on a draft partner
+  renders on the partner card in both steps; absent, unknown or
+  malformed values are dropped and the draft loads as before. The
+  backend does not send the field yet (axemytax-api PR #10), so this
+  is UNVERIFIED against a live backend and the projection in
+  `projectDraft` (`llpDraft.ts`) is the single place to adapt if the
+  backend chooses a different shape.

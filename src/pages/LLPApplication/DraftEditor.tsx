@@ -19,7 +19,7 @@ import { llpFormData } from "assets/data/LLPApplication";
 import { getDraft, isAuthError, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
 import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
 import {
-  applyFieldEdit, createSaveGate, emptyEdits, ensurePartnerSavedBeforeUpload,
+  applyFieldEdit, createSaveUploadCoordinator, emptyEdits, ensurePartnerSavedBeforeUpload,
   hasEdits, hasUnsavedWork, partnerUploadBusy, restoreEdits,
   saveBlockedByUploads, submitBlockedByUploads,
 } from "api/llpDraftEdits";
@@ -122,9 +122,8 @@ export default function DraftEditor({
   // Latest-state refs for the silent save-before-upload path, which runs
   // from slot components whose closures may predate the latest edits.
   const draftRef = useRef<Draft | undefined>(undefined);
-  const uploadsRef = useRef<UploadActivity>({});
   const needsReloadRef = useRef(false);
-  const saveGateRef = useRef(createSaveGate());
+  const coordinatorRef = useRef(createSaveUploadCoordinator());
   const [conflicts, setConflicts] = useState<RebaseConflict[]>([]);
   const [reauth, setReauth] = useState(false);
   const dirty = hasEdits(edits);
@@ -132,7 +131,6 @@ export default function DraftEditor({
   const unsavedRef = useRef(unsaved);
   unsavedRef.current = unsaved;
   draftRef.current = draft;
-  uploadsRef.current = uploads;
   needsReloadRef.current = needsReload;
   const onActivityChange = useCallback((key: string, activity: UploadActivity[string] | undefined) => {
     setUploads((previous) => {
@@ -355,7 +353,11 @@ export default function DraftEditor({
     event.preventDefault();
     if (!draft || draft.status !== "draft" || action || !dirty || needsReload) return;
     if (saveBlockedByUploads(edits, uploads)) { setError(copy.uploadBlocksSave); return; }
-    await saveGateRef.current.run(() => performSave(edits, false));
+    // Snapshot inside the coordinator task: if this save queues behind
+    // a sending PUT, edits typed while it waits are included instead
+    // of being cleared by the save's adoption of the fresh draft.
+    await coordinatorRef.current.runSave(
+      () => performSave(retainedRef.current.edits, false));
   }
 
   /**
@@ -364,9 +366,11 @@ export default function DraftEditor({
    * for a saved partner, so an unsaved (just-added) partner's details —
    * with the rest of the current edits, through the same save path and
    * retained-base adoption as the Save button — are saved invisibly
-   * first. Concurrent slot uploads join one save via the gate; an upload
-   * already sending for another partner finishes first (B2: never save
-   * mid-PUT). Resolves false, with the error surfaced, when the save
+   * first. Concurrent slot uploads join one save via the coordinator;
+   * an upload already sending for another partner finishes first, and
+   * one clicked during the save queues behind it (B2: never save
+   * mid-PUT, never PUT mid-save). Resolves false, with the error
+   * surfaced, when the save
    * fails or the partner is no longer in the draft, so the slot aborts
    * instead of uploading against an unknown partner.
    */
@@ -377,13 +381,12 @@ export default function DraftEditor({
         partnerId,
         savedPartnerIds: savedIds,
         save: async () => {
-          // Wait out any actively-sending upload (bounded by the upload
-          // request timeout) rather than saving mid-PUT.
-          while (Object.values(uploadsRef.current).includes("uploading")) {
-            await new Promise((resolve) => { setTimeout(resolve, 250); });
-          }
           if (!hasEdits(retainedRef.current.edits)) return false;
-          return saveGateRef.current.run(
+          // The coordinator queues this save behind any PUT already
+          // sending (never save mid-PUT, B2) and queues later upload
+          // executions behind it, so an existing partner's upload
+          // clicked during this auto-save waits instead of racing it.
+          return coordinatorRef.current.runSave(
             () => performSave(retainedRef.current.edits, true));
         },
       });
@@ -501,9 +504,16 @@ export default function DraftEditor({
   const readOnly = draft.status !== "draft";
   const disabled = readOnly || Boolean(action);
   const pending = new Map(edits.partners.map((change) => [change.id, change]));
-  const partners: { id: string; fields: FieldRecords }[] = [
+  // A pending add whose partner is already in the saved draft (the
+  // silent save just landed it, edits not yet cleared in this render)
+  // must not render a second card for the same partner: duplicate keys
+  // remount the card's upload slots and drop their preparing activity
+  // from the registry, dropping the guards mid-upload.
+  const draftPartnerIds = new Set(draft.partners.map((partner) => partner.id));
+  const partners: { id: string; fields: FieldRecords; processingStatus?: string }[] = [
     ...draft.partners.filter((partner) => pending.get(partner.id)?.op !== "remove"),
-    ...edits.partners.flatMap((change) => change.op === "add" ? [{ id: change.id, fields: {} }] : []),
+    ...edits.partners.flatMap((change) =>
+      change.op === "add" && !draftPartnerIds.has(change.id) ? [{ id: change.id, fields: {} }] : []),
   ];
   const missingBusiness = businessFields.filter(({ key }) => submissionProblems?.missingFields.includes(key));
   const incompletePartners = submissionProblems?.incompletePartners.flatMap(({ id, missingFields }) => {
@@ -527,7 +537,7 @@ export default function DraftEditor({
   // a saved partner before it accepts a document, so the first upload
   // silently saves (ensurePartnerSaved) instead of hiding the section
   // until a manual save + reload.
-  const savedPartnerIds = new Set(draft.partners.map((partner) => partner.id));
+  const savedPartnerIds = draftPartnerIds;
 
   return (
     <MKBox component="form" onSubmit={save}>
@@ -604,6 +614,11 @@ export default function DraftEditor({
                       </MKButton>
                     )}
                   </Stack>
+                  {partner.processingStatus && copy.partnerProcessing[partner.processingStatus] && (
+                    <MKTypography variant="body2" role="status" mb={1}>
+                      {copy.partnerProcessing[partner.processingStatus]}
+                    </MKTypography>
+                  )}
                   <MKBox hidden={reviewing}>
                     <MKInput fullWidth select
                       sx={{ mb: 2, "& .MuiSelect-select": { minHeight: 52 } }}
@@ -646,6 +661,8 @@ export default function DraftEditor({
                               document={slot} readOnly={readOnly}
                               savedPartner={savedPartner}
                               onBeforeUpload={() => ensurePartnerSaved(partner.id)}
+                              coordinateUpload={(task) =>
+                                coordinatorRef.current.runUpload(task)}
                               onActivityChange={onActivityChange} />
                           </Grid>
                         ))}
