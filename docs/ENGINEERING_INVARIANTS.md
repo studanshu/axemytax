@@ -619,3 +619,51 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
 - 401/403 and ID-token failure map to re-sign-in; the pending-draft
   localStorage marker is cleared on sign-out and on auth loss. Enforced by
   `isAuthError`/`request` in `llpDraft.ts` and `index.tsx`.
+
+## Production LLP enablement (axemytax.in → staging backend)
+
+- Production enablement is env-gated and separate from staging:
+  `REACT_APP_LLP_APPLICATION=true` in the production Vercel env turns
+  the `/llp-application` route, nav and footer links on; unset/false
+  (the default build) leaves them off, so rollback is an env flip plus
+  redeploy. `REACT_APP_LLP_STAGING=true` keeps its legacy meaning
+  (route on, GA/EventTracking/FontAwesome off sitewide) and is built
+  only by `vercel.staging.json`'s preview command; the default
+  `npm run build` forces staging off and never touches the production
+  flag. Enforced by `src/api/llpStaging.ts:resolveLlpEnablement`, the
+  route registry, `src/App.js`, `src/index.tsx` and `package.json`.
+  Verified by `tests/llp-prod-enablement.test.mjs` (flag matrix,
+  build-script and wiring contracts).
+- There is no production backend: axemytax.in points at the staging
+  backend/Auth/DocumentCore. Root `vercel.json` rewrites same-origin
+  `/api/*` to the same staging Cloud Run API as `vercel.staging.json`,
+  rewrites `/llp-application` to `/index.html` for direct loads, and
+  sends `X-Robots-Tag: noindex, nofollow` for that route, while
+  keeping `git.deploymentEnabled {"**": false, "main": true}` exactly
+  (PR/branch previews off, main production auto-deploy on). Firebase
+  web config comes from `REACT_APP_LLP_FIREBASE_API_KEY`/`APP_ID`
+  against the staging project. Verified by the vercel.json contract
+  test; deployed routing is UNVERIFIED until the live pass.
+- In production, FontAwesome, GA and EventTracking stay on for the
+  existing site, but analytics is suppressed on `/llp-application`:
+  a direct landing there never loads the GA script until the visitor
+  leaves for a marketing page; while on the route the official
+  `ga-disable-<trackingId>` opt-out is set; `trackEvent`,
+  `trackPageView`, `setUserId` and `setUserProperties` all no-op
+  there, and EventTracking emits no page-view/navigation events for
+  it. The draft id travels in the URL fragment and is never sent by
+  app code. Enforced by `src/providers/AnalyticsProvider.tsx` and
+  `src/providers/EventTrackingProvider.tsx`; verified by contract
+  tests, live behavior UNVERIFIED.
+  Residual limitation, stated honestly: if GA already loaded on a
+  marketing page and the visitor SPA-navigates into
+  `/llp-application`, GA's enhanced-measurement history listener can
+  fire its page_view on the history change before React's effect sets
+  `ga-disable`, so that one page_view (path only from app code's
+  perspective; GA may include the fragment in `page_location`) cannot
+  be guaranteed suppressed from app code. Symmetrically, the first
+  marketing page_view after leaving the LLP route may be undercounted
+  while the opt-out clears. Direct landings and all app-emitted
+  events are fully suppressed.
+- LLP copy is environment-neutral (no "staging" wording) so the same
+  strings serve staging and production.

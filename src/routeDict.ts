@@ -4,7 +4,7 @@
  */
 
 // Define route structure for dictionary building (without components)
-import { llpDraftPath, llpStagingEnabled } from "api/llpStaging";
+import { llpDraftPath, llpApplicationEnabled } from "api/llpStaging";
 import { llpFormData } from "assets/data/LLPApplication";
 import DirectTaxationRoutes from "./routes/DirectTaxationRoutes";
 import IndirectTaxationRoutes from "./routes/IndirectTaxationRoutes";
@@ -48,7 +48,7 @@ const routeStructure = [
     name: "More",
     route: "",
     collapse: [
-      ...(llpStagingEnabled ? [{ name: llpFormData.copy.routeName, route: llpDraftPath }] : []),
+      ...(llpApplicationEnabled ? [{ name: llpFormData.copy.routeName, route: llpDraftPath }] : []),
       { name: "Upload Documents", route: "/upload-documents" },
       { name: "About", route: "/about" },
       { name: "Blogs", route: "/blogs" },

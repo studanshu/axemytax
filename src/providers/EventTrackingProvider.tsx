@@ -4,6 +4,7 @@ import { ServiceContext } from "./Context";
 import { SubServiceContext } from "./Context";
 import { PageContext } from "./Context";
 import { useAnalytics } from "../hooks/useAnalytics";
+import { isLlpApplicationPath } from "api/llpStaging";
 
 interface EventTrackingProviderProps {
   children: ReactNode;
@@ -22,6 +23,11 @@ const EventTrackingProvider = ({ children }: EventTrackingProviderProps) => {
 
   // Track page views with context
   useEffect(() => {
+    // No page-view or navigation events from the LLP application route.
+    if (isLlpApplicationPath(location.pathname)) {
+      return;
+    }
+
     const pageTitle = 
       subServiceContext?.name || 
       serviceContext?.name || 

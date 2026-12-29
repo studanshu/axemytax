@@ -31,7 +31,7 @@ import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
 import WorkOutlineIcon from "@mui/icons-material/WorkOutline";
 import RssFeedIcon from "@mui/icons-material/RssFeed";
 import { lazy, Suspense } from "react";
-import { llpDraftPath, llpStagingEnabled } from "api/llpStaging";
+import { llpDraftPath, llpApplicationEnabled } from "api/llpStaging";
 import { llpFormData } from "assets/data/LLPApplication";
 
 // // Pages
@@ -110,7 +110,7 @@ const routes: Route[] = [
     icon: <MoreHorizIcon />,
     route: "",
     collapse: [
-      ...(llpStagingEnabled ? [{
+      ...(llpApplicationEnabled ? [{
         name: llpFormData.copy.routeName,
         icon: <CloudUploadOutlined />,
         route: llpDraftPath,
