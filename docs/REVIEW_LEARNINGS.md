@@ -1090,3 +1090,30 @@ one would be fabrication.
   `tests/llp-review-fixes.test.mjs`; the three new tests failed pre-fix.
   Contract tests now pass an explicit base. Live browser/auth/staging
   remains UNVERIFIED (Phase 8).
+
+### 2026-12-29 — Upload section gated on saved designated partner hid documents from new partners
+
+- **Finding:** `canUpload()` required a saved partner whose saved role
+  was `designatedPartner`, so a just-added partner (pending edit, empty
+  saved fields) never showed the Identity documents section until a
+  manual save + reload, and non-designated partners never got slots at
+  all. The homepage likewise offered only Start/Sign out/manual
+  draft-link, with no saved-drafts list, and PAN was a manual input.
+- **Root cause:** a backend precondition (documents need a saved
+  partner) was implemented as a UI visibility gate instead of being
+  satisfied at upload time; role, which the backend fence no longer
+  requires for uploads, was part of that gate.
+- **Pattern audit / prevention:** document visibility is unconditional
+  per partner card (upload + review); the saved-partner precondition is
+  met by a silent, single-flight save before the first upload, sharing
+  the manual save path so retained-edits/base (B3) and upload-registry
+  (B2) protections are inherited, not re-implemented. PAN moved to
+  document-derived read-only, with manual `panNumber` edits stripped
+  at the payload boundary so retained edits cannot overwrite a
+  confirmed PAN. Homepage list follows the backend cursor contract
+  (short page ≠ end).
+- **Regression coverage:** `tests/llp-partner-documents.test.mjs`
+  (visibility wiring for new/unsaved/non-designated/designated, four
+  slots, no manual PAN + payload strip, auto-save sequence/failure/
+  concurrency, B3 adoption, list contract/projection/homepage states).
+  Live browser/auth/upload remains UNVERIFIED.

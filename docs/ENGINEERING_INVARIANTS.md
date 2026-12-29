@@ -667,3 +667,36 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   events are fully suppressed.
 - LLP copy is environment-neutral (no "staging" wording) so the same
   strings serve staging and production.
+
+## Partner documents on every card + saved-drafts list
+
+- The identity-document section (PAN, masked Aadhaar, voter EPIC,
+  passport slots, each with its own status) renders on every partner
+  card — saved or just added, designated or not, role chosen or not —
+  and the review step covers every partner. Visibility is never gated
+  on saved state or role; the backend's saved-partner requirement is
+  met by a silent save before a partner's first upload, through the
+  same save path and retained-base adoption as the Save button, behind
+  a single-flight gate shared with manual saves. A failed silent save
+  aborts the upload, keeps the chosen file, and surfaces the error.
+  The silent save waits out any actively-sending upload rather than
+  saving mid-PUT (B2). Enforced by `DraftEditor.tsx`
+  (`ensurePartnerSaved`/`performSave`), `IdentityUpload.tsx`
+  (`savedPartner`/`onBeforeUpload`), and
+  `createSaveGate`/`ensurePartnerSavedBeforeUpload` in
+  `llpDraftEdits.ts`. Verified by `tests/llp-partner-documents.test.mjs`;
+  live sign-in/upload UNVERIFIED.
+- PAN is document-derived only: no manual PAN input, a retained manual
+  `panNumber` edit never enters the save PATCH, and a saved/selected
+  PAN is shown read-only. Identity acceptances for `panNumber` still
+  travel by slot identity. Enforced by `partnerFields`/`panField` in
+  `src/assets/data/LLPApplication/staging.ts` and `saveDraft` in
+  `llpDraft.ts`.
+- The signed-in homepage automatically lists the account's saved
+  drafts (`GET /api/applications?limit=&cursor=`, axemytax-api PR #10
+  contract) with resume, loading/empty/error states, `updatedAt`
+  display in server (createdAt-desc) order, and cursor load-more that
+  follows `nextCursor` even after a short page. The manual draft
+  link/ID form is secondary. List responses are bounded projections;
+  malformed pages fail closed. Enforced by `listDrafts`/
+  `projectDraftList` in `llpDraft.ts` and `index.tsx`.

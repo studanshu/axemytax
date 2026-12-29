@@ -12,15 +12,18 @@ import { activeSlotStatuses, getSlot, isAuthError, LlpApiError, llpSlotQueryKey,
 import type { FieldEdits, FieldRecords, IdentityChoice, IdentityChoices } from "api/llpDraft";
 import { llpFormData } from "assets/data/LLPApplication";
 
-const { copy, partnerFields, identitySlots } = llpFormData;
+const { copy, partnerReviewFields, identitySlots } = llpFormData;
 
 export default function IdentityReview({
-  user, draftId, partnerId, saved, manual, selected, revision, disabled, onSelect, onUndo, onReload,
+  user, draftId, partnerId, saved, manual, selected, revision, savedPartner,
+  disabled, onSelect, onUndo, onReload,
 }: {
   user: User;
   draftId: string;
   partnerId: string;
   saved: FieldRecords;
+  /** False for a just-added partner: no slots exist to review yet. */
+  savedPartner: boolean;
   manual: FieldEdits;
   selected: IdentityChoices;
   revision: number;
@@ -36,6 +39,7 @@ export default function IdentityReview({
       return {
         queryKey: llpSlotQueryKey(user.uid, slot),
         queryFn: ({ signal }: { signal: AbortSignal }) => getSlot(user, slot, signal),
+        enabled: savedPartner,
         // Review polls like uploads (B4): a document finishing or a transient
         // failure must not strand this screen on stale suggestions.
         gcTime: 0,
@@ -60,7 +64,7 @@ export default function IdentityReview({
     (status.applicationRevision ?? revision) > revision);
   const loading = queries.some((query) => query.isPending && query.isFetching);
   const processing = statuses.some((status) => activeSlotStatuses.has(status?.status ?? ""));
-  const rows = partnerFields.flatMap(({ key, label }) => {
+  const rows = partnerReviewFields.flatMap(({ key, label }) => {
     const options = identitySlots.flatMap(({ type, label: document }, index) => {
       const status = statuses[index];
       const item = status?.suggestions?.find((suggestion) => suggestion.key === key);
@@ -70,6 +74,10 @@ export default function IdentityReview({
     });
     return options.length || selected[key] ? [{ key, label, options }] : [];
   });
+
+  if (!savedPartner) {
+    return <MKTypography variant="body2">{copy.reviewNoDocuments}</MKTypography>;
+  }
 
   return (
     <Stack spacing={2}>

@@ -126,6 +126,87 @@ export const draftIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a
 export const createDraft = (user: User, id: string) =>
   request<{ id: string }>(user, draftPath(id), { method: "PUT" });
 
+export type DraftSummary = {
+  id: string;
+  type?: string;
+  status?: string;
+  revision?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  submittedAt?: string;
+};
+export type DraftListPage = { applications: DraftSummary[]; nextCursor?: string };
+
+function projectTimestamp(value: unknown): string | undefined {
+  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return value;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const date = new Date(value);
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+  return undefined;
+}
+
+/**
+ * Bounded projection of the saved-drafts list. Contract (axemytax-api
+ * PR #10): GET /api/applications?limit=&cursor= with a bearer token
+ * returns 200 { applications: [{ id, type: "llp-incorporation",
+ * status: "draft" | "submitted", revision, createdAt, updatedAt }],
+ * nextCursor: opaque string | null }, scoped to the signed-in account;
+ * 400 { error: "invalid_pagination" }, 404 when unauthenticated. The
+ * server orders by createdAt descending (not updatedAt, for legacy
+ * safety) — the client preserves that order and displays updatedAt. A
+ * page may be short (revoked entries filtered server-side), so a short
+ * page is not the end: follow nextCursor until it is null. Unknown keys
+ * are dropped and timestamps may be ISO strings or epoch milliseconds;
+ * a malformed page fails closed as service_unavailable (M3) instead of
+ * rendering a partial list that looks complete.
+ */
+export function projectDraftList(result: unknown): DraftListPage {
+  const fail = () => { throw new LlpApiError(502, "service_unavailable"); };
+  if (!isRecord(result)) return fail();
+  const entries = Array.isArray(result.applications) ? result.applications : undefined;
+  if (!entries || entries.length > 100) return fail();
+  const cursor = result.nextCursor;
+  if (cursor !== undefined && cursor !== null &&
+      !(typeof cursor === "string" && cursor.length > 0 && cursor.length <= 512)) return fail();
+  const applications: DraftSummary[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.id !== "string" ||
+        !draftIdPattern.test(entry.id) || seen.has(entry.id) ||
+        (entry.type !== undefined && !boundedString(entry.type, 64)) ||
+        (entry.status !== undefined && !boundedString(entry.status, 32)) ||
+        (entry.revision !== undefined &&
+          !(Number.isSafeInteger(entry.revision) && (entry.revision as number) >= 0))) return fail();
+    seen.add(entry.id);
+    const createdAt = projectTimestamp(entry.createdAt);
+    const updatedAt = projectTimestamp(entry.updatedAt);
+    const submittedAt = projectTimestamp(entry.submittedAt);
+    applications.push({
+      id: entry.id,
+      ...(typeof entry.type === "string" && entry.type && { type: entry.type }),
+      ...(typeof entry.status === "string" && entry.status && { status: entry.status }),
+      ...(typeof entry.revision === "number" && { revision: entry.revision }),
+      ...(createdAt && { createdAt }),
+      ...(updatedAt && { updatedAt }),
+      ...(submittedAt && { submittedAt }),
+    });
+  }
+  return {
+    applications,
+    ...(typeof cursor === "string" && { nextCursor: cursor }),
+  };
+}
+
+export async function listDrafts(
+  user: User, { limit = 20, cursor }: { limit?: number; cursor?: string } = {},
+): Promise<DraftListPage> {
+  const boundedLimit = Math.min(Math.max(Math.trunc(limit) || 20, 1), 50);
+  const query = new URLSearchParams({ limit: String(boundedLimit) });
+  if (cursor) query.set("cursor", cursor);
+  return projectDraftList(await request<unknown>(user, `/applications?${query}`));
+}
+
 function projectFieldRecords(value: unknown): FieldRecords | undefined {
   if (!isRecord(value) || Object.keys(value).length > 64) return undefined;
   const fields: FieldRecords = {};
@@ -212,9 +293,14 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
   // Drop no-op edits at the payload boundary too: restating the saved value
   // as "manual" would downgrade its provenance (M1). New partners have no
   // saved values, so their fields pass through untouched.
+  // PAN is document-derived only: a manual panNumber edit (e.g. retained
+  // from before the manual field was removed) never enters the PATCH, so it
+  // cannot overwrite a confirmed/extracted PAN. Identity acceptances for
+  // panNumber still travel via identityAcceptances below.
   const normalize = (fields: FieldEdits, saved?: FieldRecords) => Object.fromEntries(
     Object.entries(fields)
-      .map(([key, value]) => [key, (key === "panNumber" ? value.trim().toUpperCase() : value.trim()) || null] as const)
+      .filter(([key]) => key !== "panNumber")
+      .map(([key, value]) => [key, value.trim() || null] as const)
       .filter(([key, value]) => !saved || value !== (saved[key]?.value ?? null))
   );
   const savedPartner = (id: string) => draft.partners?.find((partner) => partner.id === id)?.fields;

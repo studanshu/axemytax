@@ -15,7 +15,8 @@ import DefaultFooter from "examples/Footers/DefaultFooter";
 import footerRoutes from "footer.routes";
 import TopLayout from "pages/utils/TopLayout";
 import { llpFormData } from "assets/data/LLPApplication";
-import { createDraft, draftIdPattern, isAuthError } from "api/llpDraft";
+import { createDraft, draftIdPattern, isAuthError, listDrafts, LlpApiError } from "api/llpDraft";
+import type { DraftSummary } from "api/llpDraft";
 import { emptyEdits } from "api/llpDraftEdits";
 import type { RetainedEdits } from "api/llpDraftEdits";
 import { llpDraftPath } from "api/llpStaging";
@@ -86,6 +87,59 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
   });
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  // Saved drafts for this account, loaded automatically on the homepage
+  // (no hash id) so resuming never depends on a bookmarked link. The
+  // manual link/ID form below stays as a secondary path.
+  const [summaries, setSummaries] = useState<DraftSummary[]>();
+  const [nextCursor, setNextCursor] = useState<string>();
+  const [listError, setListError] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [listNonce, setListNonce] = useState(0);
+  const onHomepage = !draftIdPattern.test(id);
+  useEffect(() => {
+    if (!onHomepage) return undefined;
+    let active = true;
+    setSummaries(undefined);
+    setNextCursor(undefined);
+    setListError("");
+    listDrafts(user).then(
+      (page) => {
+        if (!active) return;
+        setSummaries(page.applications);
+        setNextCursor(page.nextCursor);
+      },
+      (failure) => {
+        if (!active) return;
+        setSummaries([]);
+        // The list endpoint answers 404 when unauthenticated (contract),
+        // which maps to re-sign-in like 401/403 elsewhere.
+        setListError(isAuthError(failure) ||
+          (failure instanceof LlpApiError && failure.status === 404)
+          ? copy.sessionExpired : copy.draftsFailed);
+      },
+    );
+    return () => { active = false; };
+  }, [listNonce, onHomepage, user]);
+
+  async function loadMoreDrafts() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await listDrafts(user, { cursor: nextCursor });
+      setSummaries((previous) => {
+        const seen = new Set((previous ?? []).map((entry) => entry.id));
+        return [...(previous ?? []),
+          ...page.applications.filter((entry) => !seen.has(entry.id))];
+      });
+      setNextCursor(page.nextCursor);
+    } catch (failure) {
+      setListError(isAuthError(failure) ||
+        (failure instanceof LlpApiError && failure.status === 404)
+        ? copy.sessionExpired : copy.draftsFailed);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
   // Edits live here, keyed by draft, so a hash flip away and back (guarded
   // below) restores them instead of losing them on editor unmount (B1).
   // Each record also carries the base draft the edits were made against, so
@@ -201,6 +255,55 @@ function Drafts({ user, auth, onSignOut }: { user: User; auth: Auth; onSignOut: 
         </MKButton>
         <MKButton color="info" variant="text" disabled={creating} onClick={onSignOut}>{copy.signOut}</MKButton>
       </Stack>
+      <MKBox component="section" sx={{ width: "100%", maxWidth: 560 }}>
+        <MKTypography component="h2" variant="h5" mb={1}>{copy.savedDrafts}</MKTypography>
+        {summaries === undefined && (
+          <MKTypography variant="body2" role="status">{copy.loadingDrafts}</MKTypography>
+        )}
+        {listError && (
+          <Stack spacing={1} alignItems="flex-start">
+            <MKTypography color="error" variant="body2" role="alert">{listError}</MKTypography>
+            <MKButton color="info" variant="outlined" disabled={creating}
+              onClick={() => setListNonce((nonce) => nonce + 1)}>
+              {copy.retryDrafts}
+            </MKButton>
+          </Stack>
+        )}
+        {summaries !== undefined && !listError && summaries.length === 0 && (
+          <MKTypography variant="body2">{copy.noDrafts}</MKTypography>
+        )}
+        {summaries !== undefined && summaries.length > 0 && (
+          <Stack spacing={1}>
+            {summaries.map((summary) => (
+              <Stack key={summary.id} direction="row" flexWrap="wrap" gap={1}
+                alignItems="center" justifyContent="space-between"
+                sx={{ border: "1px solid", borderColor: "divider", borderRadius: 2, p: 2 }}>
+                <MKBox sx={{ minWidth: 0 }}>
+                  <MKTypography variant="body2" sx={{ overflowWrap: "anywhere" }}>
+                    {copy.draftStatuses[summary.status ?? ""] ?? summary.status ?? copy.draftStatuses.draft}
+                    {" · "}{summary.id}
+                  </MKTypography>
+                  {summary.updatedAt && (
+                    <MKTypography variant="body2">
+                      {copy.lastUpdated(new Date(summary.updatedAt).toLocaleString())}
+                    </MKTypography>
+                  )}
+                </MKBox>
+                <MKButton color="info" variant="outlined" disabled={creating}
+                  onClick={() => open(summary.id)}>
+                  {copy.resumeDraft}
+                </MKButton>
+              </Stack>
+            ))}
+            {nextCursor && (
+              <MKButton color="info" variant="text" disabled={creating || loadingMore}
+                onClick={loadMoreDrafts}>
+                {loadingMore ? copy.loadingDrafts : copy.loadMoreDrafts}
+              </MKButton>
+            )}
+          </Stack>
+        )}
+      </MKBox>
       <MKBox component="form" onSubmit={reopen} sx={{ width: "100%", maxWidth: 560 }}>
         <MKTypography component="h2" variant="h5" mb={1}>{copy.reopen}</MKTypography>
         <Stack direction={{ xs: "column", sm: "row" }} gap={1}>

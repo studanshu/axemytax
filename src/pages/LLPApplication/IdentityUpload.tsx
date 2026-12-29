@@ -19,13 +19,21 @@ const extensions: Record<string, string> = {
 const allowedMime = new Set(Object.values(extensions));
 
 export default function IdentityUpload({
-  user, draftId, partnerId, document, readOnly, onActivityChange,
+  user, draftId, partnerId, document, readOnly, savedPartner, onBeforeUpload, onActivityChange,
 }: {
   user: User;
   draftId: string;
   partnerId: string;
   document: LlpSlot;
   readOnly: boolean;
+  /**
+   * False for a just-added partner the backend does not know yet: the slot
+   * still renders (choose/upload), but no status is fetched and the first
+   * upload silently saves the partner first via onBeforeUpload.
+   */
+  savedPartner: boolean;
+  /** Resolves false when the silent save failed; the upload then aborts. */
+  onBeforeUpload: () => Promise<boolean>;
   /** Lifts in-flight/unresolved upload state to the editor registry (B2). */
   onActivityChange: (key: string, activity: "uploading" | "unresolved" | undefined) => void;
 }) {
@@ -40,11 +48,16 @@ export default function IdentityUpload({
   const [selection, setSelection] = useState<{ file: File; mime: string }>();
   const [pending, setPending] = useState<PendingUpload>();
   const [uploading, setUploading] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  // Synchronous guard: state alone cannot stop a same-tick double click
+  // from starting two sends (two silent saves join the gate, but two PUTs
+  // for one slot must never race).
+  const sendingRef = useRef(false);
   const [error, setError] = useState("");
   const status = useQuery({
     queryKey,
     queryFn: ({ signal }) => getSlot(user, slot, signal),
-    enabled: !uploading,
+    enabled: savedPartner && !uploading,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -86,14 +99,41 @@ export default function IdentityUpload({
   }
 
   async function send() {
-    if (uploading || !current || status.isError || readOnly || (maskedSlot && !confirmed)) return;
+    if (sendingRef.current || uploading || preparing || readOnly || (maskedSlot && !confirmed)) return;
+    if (savedPartner && (!current || status.isError)) return;
+    if (!retry && !selection) return;
+    sendingRef.current = true;
+    setError("");
+    // First upload for an unsaved partner: silently save the partner (the
+    // editor surfaces any save error) before touching the slot, then read
+    // the slot sequence the backend now holds for it. The chosen file is
+    // kept on failure so the same upload can be retried.
+    setPreparing(true);
+    let slotStatus = current;
+    try {
+      if (!(await onBeforeUpload())) {
+        setError(copy.autoSaveFailed);
+        sendingRef.current = false;
+        return;
+      }
+      if (!slotStatus) {
+        slotStatus = await getSlot(user, slot);
+        queryClient.setQueryData(queryKey, slotStatus);
+      }
+    } catch (failure) {
+      setError(isAuthError(failure) ? copy.sessionExpired : copy.autoSaveFailed);
+      sendingRef.current = false;
+      return;
+    } finally {
+      setPreparing(false);
+    }
     const upload = retry ?? (selection && {
       ...selection,
       id: crypto.randomUUID(),
-      sequence: current.sequence,
+      sequence: slotStatus.sequence,
       aadhaarMasked: maskedSlot && confirmed,
     });
-    if (!upload) return;
+    if (!upload) { sendingRef.current = false; return; }
 
     setUploading(true);
     setPending(upload);
@@ -120,6 +160,7 @@ export default function IdentityUpload({
       }
     } finally {
       setUploading(false);
+      sendingRef.current = false;
     }
   }
 
@@ -128,7 +169,8 @@ export default function IdentityUpload({
     <MKBox sx={{ border: "1px solid", borderColor: "divider", borderRadius: 2, p: 2 }}>
       <MKTypography component="h4" variant="h6">{label}</MKTypography>
       <MKTypography variant="body2" role="status">
-        {uploading ? copy.uploading :
+        {uploading || preparing ? copy.uploading :
+          !savedPartner ? copy.slots.empty :
           status.isError && !current ? (isAuthError(status.error) ? copy.sessionExpired : copy.statusFailed) :
           current ? copy.slots[current.status] ?? copy.unknownStatus : copy.loading}
       </MKTypography>
@@ -150,7 +192,7 @@ export default function IdentityUpload({
               choose(event.currentTarget.files?.[0]);
               event.currentTarget.value = "";
             }} />
-          <MKButton color="info" type="button" variant="text" disabled={uploading}
+          <MKButton color="info" type="button" variant="text" disabled={uploading || preparing}
             onClick={() => fileInput.current?.click()}
             aria-label={`${unresolved ? copy.chooseAgain : copy.choose}: ${label}`}>
             {unresolved ? copy.chooseAgain : copy.choose}
@@ -160,7 +202,7 @@ export default function IdentityUpload({
           )}
           {maskedSlot && (selection || unresolved) && (
             <FormControlLabel
-              control={<Checkbox checked={confirmed} disabled={uploading}
+              control={<Checkbox checked={confirmed} disabled={uploading || preparing}
                 onChange={(event) => setConfirmed(event.target.checked)} />}
               label={copy.mask}
             />
@@ -175,13 +217,14 @@ export default function IdentityUpload({
       <Stack direction="row" flexWrap="wrap" gap={1} mt={1}>
         {!readOnly && (
           <MKButton color="info" type="button" onClick={send}
-            disabled={uploading || !current || status.isError || (!selection && !retry) ||
-              (maskedSlot && !confirmed)}>
+            disabled={uploading || preparing ||
+              (savedPartner && (!current || status.isError)) ||
+              (!selection && !retry) || (maskedSlot && !confirmed)}>
             {retry ? copy.retryUpload : copy.upload}
           </MKButton>
         )}
         <MKButton color="info" type="button" variant="text"
-          disabled={uploading || status.isFetching}
+          disabled={uploading || preparing || !savedPartner || status.isFetching}
           onClick={() => {
             void status.refetch();
           }}>

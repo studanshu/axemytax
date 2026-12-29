@@ -191,3 +191,48 @@ export type RetainedEdits = { edits: DraftEdits; base?: Draft };
 export function restoreEdits(fresh: Draft, retained: RetainedEdits) {
   return rebaseEdits(fresh, retained.edits, retained.base);
 }
+
+/**
+ * Single-flight gate for draft saves. Manual Save and the silent
+ * save-before-first-upload share one gate, so concurrent upload clicks on
+ * several slots (or a manual save racing an auto-save) join the in-flight
+ * save instead of issuing parallel PATCHes against the same revision.
+ * A failed save releases the gate so the next attempt can retry.
+ */
+export function createSaveGate() {
+  let inFlight: Promise<boolean> | undefined;
+  return {
+    run(task: () => Promise<boolean>): Promise<boolean> {
+      if (inFlight) return inFlight;
+      inFlight = (async () => {
+        try {
+          return await task();
+        } finally {
+          inFlight = undefined;
+        }
+      })();
+      return inFlight;
+    },
+    get busy() {
+      return Boolean(inFlight);
+    },
+  };
+}
+
+/**
+ * Upload precondition: the backend only accepts identity documents for a
+ * partner that exists in the saved draft, but the upload section is shown
+ * on every partner card, including a brand-new unsaved partner. When the
+ * partner is not saved yet, `save` runs first (silently, in the editor)
+ * and the upload proceeds only when it reports success; a failed save
+ * resolves false so the caller aborts the upload and surfaces the error
+ * instead of PUTting a document at a partner the backend does not know.
+ */
+export async function ensurePartnerSavedBeforeUpload({ partnerId, savedPartnerIds, save }: {
+  partnerId: string;
+  savedPartnerIds: readonly string[];
+  save: () => Promise<boolean>;
+}): Promise<boolean> {
+  if (savedPartnerIds.includes(partnerId)) return true;
+  return save();
+}
