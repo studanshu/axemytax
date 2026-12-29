@@ -12,6 +12,7 @@ export type Partner = { id: string; generation: number; fields: FieldRecords };
 export type Draft = {
   id: string;
   status: string;
+  submittedAt?: string;
   revision: number;
   fields: FieldRecords;
   partners: Partner[];
@@ -24,15 +25,23 @@ export type PartnerEdit =
   | { id: string; op: "edit"; fields: FieldEdits; identityAcceptances?: IdentityChoices }
   | { id: string; op: "remove" };
 export type DraftEdits = { fields: FieldEdits; partners: PartnerEdit[] };
+type SubmissionReceipt = { status: "submitted"; revision: number; submittedAt: string };
+export type SubmissionProblems = {
+  missingFields: string[];
+  incompletePartners: { id: string; missingFields: string[] }[];
+  needsDesignatedPartners: boolean;
+};
 
 export class LlpApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly submissionProblems?: SubmissionProblems;
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, submissionProblems?: SubmissionProblems) {
     super(code);
     this.status = status;
     this.code = code;
+    this.submissionProblems = submissionProblems;
   }
 }
 
@@ -49,7 +58,10 @@ async function request<T>(user: User, path: string, options: NonNullable<Paramet
   });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result || typeof result !== "object" || Array.isArray(result)) {
-    throw new LlpApiError(response.status, result?.error ?? "service_unavailable");
+    const problems = result?.error === "submission_incomplete" &&
+      Array.isArray(result.missingFields) && Array.isArray(result.incompletePartners)
+      ? result as SubmissionProblems : undefined;
+    throw new LlpApiError(response.status, result?.error ?? "service_unavailable", problems);
   }
   return result as T;
 }
@@ -70,6 +82,19 @@ export async function getDraft(user: User, id: string) {
     throw new LlpApiError(502, "service_unavailable");
   }
   return draft;
+}
+
+export async function submitDraft(user: User, draft: Draft) {
+  const receipt = await request<SubmissionReceipt>(user, `${draftPath(draft.id)}/submission`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: draft.revision }),
+  });
+  if (receipt.status !== "submitted" || receipt.revision !== draft.revision + 1 ||
+      typeof receipt.submittedAt !== "string" || !Number.isFinite(Date.parse(receipt.submittedAt))) {
+    throw new LlpApiError(502, "service_unavailable");
+  }
+  return receipt;
 }
 
 export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {

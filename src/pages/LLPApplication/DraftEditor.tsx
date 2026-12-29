@@ -2,6 +2,10 @@ import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 import type { User } from "firebase/auth";
 import { useQueryClient } from "@tanstack/react-query";
+import Dialog from "@mui/material/Dialog";
+import DialogActions from "@mui/material/DialogActions";
+import DialogContent from "@mui/material/DialogContent";
+import DialogTitle from "@mui/material/DialogTitle";
 import Grid from "@mui/material/Grid";
 import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
@@ -11,8 +15,8 @@ import MKInput from "components/MKInput";
 import MKTypography from "components/MKTypography";
 import type { LlpField } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
-import { getDraft, LlpApiError, saveDraft } from "api/llpDraft";
-import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit } from "api/llpDraft";
+import { getDraft, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
+import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
 import { emptyEdits, hasEdits, rebaseEdits } from "api/llpDraftEdits";
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 import IdentityReview from "pages/LLPApplication/IdentityReview";
@@ -75,12 +79,15 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   const [step, setStep] = useState<"uploads" | "review">("uploads");
   const reviewing = step === "review";
   const stepHeading = useId();
+  const confirmationHeading = useId();
 
   useEffect(() => {
     document.getElementById(stepHeading)?.focus({ preventScroll: true });
-  }, [step, stepHeading]);
+  }, [step, stepHeading, draft?.status]);
   const [edits, setEdits] = useState<DraftEdits>(emptyEdits);
-  const [action, setAction] = useState<"load" | "save">();
+  const [action, setAction] = useState<"load" | "save" | "submit">();
+  const [confirming, setConfirming] = useState(false);
+  const [submissionProblems, setSubmissionProblems] = useState<SubmissionProblems>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
@@ -118,8 +125,15 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     setAction("load");
     setMessage("");
     setError("");
+    setSubmissionProblems(undefined);
     try {
       const latest = await getDraft(user, id);
+      if (latest.status === "submitted") {
+        setDraft(latest);
+        setEdits(emptyEdits());
+        setNeedsReload(false);
+        return;
+      }
       const rebased = rebaseEdits(latest, edits);
       setDraft(latest);
       setEdits(rebased.edits);
@@ -155,6 +169,7 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     setAction("save");
     setMessage("");
     setError("");
+    setSubmissionProblems(undefined);
     let saved = false;
     try {
       await saveDraft(user, draft, edits);
@@ -174,6 +189,32 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
         failure instanceof LlpApiError && failure.status === 409 ? copy.saveConflict :
         missing ? (saved ? copy.denied : copy.saveConflict) : copy.saveFailed
       );
+    } finally {
+      setAction(undefined);
+    }
+  }
+
+  async function submit() {
+    setConfirming(false);
+    if (!draft || draft.status !== "draft" || action || dirty || needsReload) return;
+    setAction("submit");
+    setMessage("");
+    setError("");
+    setSubmissionProblems(undefined);
+    try {
+      const receipt = await submitDraft(user, draft);
+      setDraft({ ...draft, ...receipt });
+    } catch (failure) {
+      const apiError = failure instanceof LlpApiError ? failure : undefined;
+      if (apiError?.code === "submission_incomplete") {
+        setSubmissionProblems(apiError.submissionProblems);
+        setError(copy.submission.incomplete);
+      } else if (apiError?.code === "submission_too_large") {
+        setError(copy.submission.tooLarge);
+      } else {
+        setNeedsReload(true);
+        setError(apiError?.status === 409 ? copy.submission.conflict : copy.submission.failed);
+      }
     } finally {
       setAction(undefined);
     }
@@ -215,6 +256,21 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     </>
   );
 
+  if (draft.status === "submitted") return (
+    <>
+      {controls}
+      <MKTypography id={stepHeading} tabIndex={-1} component="h2" variant="h4" mt={2} mb={1}>
+        {copy.submission.received}
+      </MKTypography>
+      <MKTypography variant="body2" sx={{ overflowWrap: "anywhere" }}>{copy.submission.reference(id)}</MKTypography>
+      {draft.submittedAt && (
+        <MKTypography variant="body2">
+          {copy.submission.time(new Date(draft.submittedAt).toLocaleString())}
+        </MKTypography>
+      )}
+    </>
+  );
+
   const readOnly = draft.status !== "draft";
   const disabled = readOnly || Boolean(action);
   const pending = new Map(edits.partners.map((change) => [change.id, change]));
@@ -222,6 +278,13 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     ...draft.partners.filter((partner) => pending.get(partner.id)?.op !== "remove"),
     ...edits.partners.flatMap((change) => change.op === "add" ? [{ id: change.id, fields: {} }] : []),
   ];
+  const missingBusiness = businessFields.filter(({ key }) => submissionProblems?.missingFields.includes(key));
+  const incompletePartners = submissionProblems?.incompletePartners.flatMap(({ id, missingFields }) => {
+    const index = partners.findIndex((partner) => partner.id === id);
+    const labels = partnerFields.filter(({ key }) => missingFields.includes(key)).map(({ label }) => label);
+    if (missingFields.includes("role")) labels.unshift(copy.role);
+    return index < 0 ? [] : [{ id, label: `${copy.partner(index)} — ${labels.join(", ")}` }];
+  });
 
   function canUpload(partner: { id: string; fields: FieldRecords }) {
     const change = pending.get(partner.id);
@@ -344,8 +407,21 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
         </MKBox>
         <MKBox sx={{ borderTop: "1px solid", borderColor: "divider", pt: 2 }}>
           {error && <MKTypography color="error" variant="body2" role="alert">{error}</MKTypography>}
+          {submissionProblems && (
+            <MKBox component="ul" sx={{ pl: 3, mt: 0 }}>
+              {submissionProblems.needsDesignatedPartners && (
+                <MKTypography component="li" variant="body2">{copy.submission.designatedPartners}</MKTypography>
+              )}
+              {missingBusiness.map(({ key, label }) => (
+                <MKTypography component="li" variant="body2" key={key}>{label}</MKTypography>
+              ))}
+              {incompletePartners?.map(({ id, label }) => (
+                <MKTypography component="li" variant="body2" key={id}>{label}</MKTypography>
+              ))}
+            </MKBox>
+          )}
           <MKTypography variant="body2" role="status" mb={1}>
-            {readOnly ? copy.closed : action === "load" ? copy.loading :
+            {readOnly ? copy.closed : action === "load" ? copy.loading : action === "submit" ? copy.submission.submitting :
               message || (dirty ? copy.unsaved : "")}
           </MKTypography>
           <Stack direction="row" flexWrap="wrap" gap={1}>
@@ -364,7 +440,32 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
             </MKButton>
           </Stack>
         </MKBox>
+        {reviewing && !readOnly && (
+          <MKBox component="section" sx={{ borderTop: "1px solid", borderColor: "divider", pt: 2 }}>
+            <MKTypography component="h2" variant="h5" mb={1}>{copy.submission.heading}</MKTypography>
+            <MKTypography variant="body2" mb={2}>{copy.submission.savedOnly}</MKTypography>
+            <MKTypography component="h3" variant="h6">{copy.submission.caHeading}</MKTypography>
+            <MKBox component="ul" sx={{ pl: 3, mt: 0, mb: 2 }}>
+              {copy.submission.caItems.map((item) => (
+                <MKTypography component="li" variant="body2" key={item}>{item}</MKTypography>
+              ))}
+            </MKBox>
+            <MKButton type="button" color="info" disabled={disabled || dirty || needsReload}
+              onClick={() => setConfirming(true)}>
+              {copy.submission.submit}
+            </MKButton>
+          </MKBox>
+        )}
       </Stack>
+      <Dialog open={confirming} onClose={() => setConfirming(false)} aria-labelledby={confirmationHeading}>
+        <DialogTitle id={confirmationHeading}>{copy.submission.heading}</DialogTitle>
+        <DialogContent><MKTypography variant="body2">{copy.submission.confirm}</MKTypography></DialogContent>
+        <DialogActions>
+          <MKButton type="button" color="info" variant="text" autoFocus
+            onClick={() => setConfirming(false)}>{copy.submission.cancel}</MKButton>
+          <MKButton type="button" color="info" onClick={submit}>{copy.submission.submit}</MKButton>
+        </DialogActions>
+      </Dialog>
     </MKBox>
   );
 }
