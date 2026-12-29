@@ -1,4 +1,6 @@
 import { ReactNode, useEffect } from "react";
+import { useLocation } from "react-router-dom";
+import { isLlpApplicationPath } from "api/llpStaging";
 import {
   AnalyticsContext,
   AnalyticsEvent,
@@ -23,6 +25,14 @@ const AnalyticsProvider = ({
   trackingId,
   debug = false,
 }: AnalyticsProviderProps) => {
+  const { pathname } = useLocation();
+  // The LLP application route carries sensitive draft data (draft id in
+  // the URL fragment): no analytics init, page view, or event there.
+  const analyticsSuppressed = isLlpApplicationPath(pathname);
+  const isSuppressedNow = () =>
+    typeof window !== "undefined" &&
+    isLlpApplicationPath(window.location.pathname);
+
   useEffect(() => {
     // Only initialize if tracking ID is provided
     if (!trackingId) {
@@ -31,6 +41,16 @@ const AnalyticsProvider = ({
       }
       return;
     }
+
+    // Official GA opt-out switch: while on the LLP route, gtag must not
+    // send. On a direct landing there the script is never loaded until
+    // the visitor leaves for a marketing page.
+    const disableKey = `ga-disable-${trackingId}`;
+    if (analyticsSuppressed) {
+      (window as any)[disableKey] = true;
+      return;
+    }
+    (window as any)[disableKey] = false;
 
     // Check if gtag is already loaded
     if (window.gtag) {
@@ -63,9 +83,12 @@ const AnalyticsProvider = ({
     }
 
     // Keep the shared tag loaded across provider remounts.
-  }, [trackingId, debug]);
+  }, [trackingId, debug, analyticsSuppressed]);
 
   const trackEvent = ({ category, action, label, value }: AnalyticsEvent) => {
+    if (isSuppressedNow()) {
+      return;
+    }
     if (!window.gtag) {
       if (debug) {
         console.log("Analytics Event (not sent):", {
@@ -90,6 +113,9 @@ const AnalyticsProvider = ({
   };
 
   const trackPageView = ({ path, title }: PageViewEvent) => {
+    if (isSuppressedNow()) {
+      return;
+    }
     if (!window.gtag || !trackingId) {
       if (debug) {
         console.log("Page View (not sent):", { path, title });
@@ -108,6 +134,9 @@ const AnalyticsProvider = ({
   };
 
   const setUserId = (userId: string) => {
+    if (isSuppressedNow()) {
+      return;
+    }
     if (!window.gtag) {
       if (debug) {
         console.log("Set User ID (not sent):", userId);
@@ -123,6 +152,9 @@ const AnalyticsProvider = ({
   };
 
   const setUserProperties = (properties: Record<string, any>) => {
+    if (isSuppressedNow()) {
+      return;
+    }
     if (!window.gtag) {
       if (debug) {
         console.log("Set User Properties (not sent):", properties);
