@@ -36,18 +36,65 @@ export class LlpApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly submissionProblems?: SubmissionProblems;
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string, submissionProblems?: SubmissionProblems) {
+  constructor(status: number, code: string, submissionProblems?: SubmissionProblems,
+    retryAfterSeconds?: number) {
     super(code);
     this.status = status;
     this.code = code;
     this.submissionProblems = submissionProblems;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** 401/403 mean the session no longer authorizes this account: re-sign-in, not retry (M4). */
+export const isAuthError = (failure: unknown): boolean =>
+  failure instanceof LlpApiError && (failure.status === 401 || failure.status === 403);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const boundedString = (value: unknown, max: number): value is string =>
+  typeof value === "string" && value.length <= max;
+
+/** Strict projection of submission problems; malformed payloads yield undefined (M3). */
+export function projectSubmissionProblems(result: unknown): SubmissionProblems | undefined {
+  if (!isRecord(result) || !Array.isArray(result.missingFields) ||
+      !Array.isArray(result.incompletePartners) ||
+      result.missingFields.length > 100 || result.incompletePartners.length > 100 ||
+      !result.missingFields.every((key) => boundedString(key, 64))) return undefined;
+  const incompletePartners: SubmissionProblems["incompletePartners"] = [];
+  for (const entry of result.incompletePartners) {
+    if (!isRecord(entry) || !boundedString(entry.id, 64) || !Array.isArray(entry.missingFields) ||
+        entry.missingFields.length > 100 ||
+        !entry.missingFields.every((key) => boundedString(key, 64))) return undefined;
+    incompletePartners.push({ id: entry.id, missingFields: [...entry.missingFields] });
+  }
+  return {
+    missingFields: [...result.missingFields],
+    incompletePartners,
+    needsDesignatedPartners: result.needsDesignatedPartners === true,
+  };
+}
+
+function retryAfterSeconds(response: Response): number | undefined {
+  const header = response.headers.get("Retry-After");
+  if (!header) return undefined;
+  const seconds = Number(header);
+  const value = Number.isFinite(seconds) ? seconds : (Date.parse(header) - Date.now()) / 1000;
+  return Number.isFinite(value) && value > 0 ? Math.min(Math.ceil(value), 3600) : undefined;
 }
 
 async function request<T>(user: User, path: string, options: NonNullable<Parameters<typeof fetch>[1]> = {}): Promise<T> {
   const headers = new Headers(options.headers);
-  headers.set("Authorization", `Bearer ${await user.getIdToken()}`);
+  let token: string;
+  try {
+    token = await user.getIdToken();
+  } catch {
+    // A revoked/expired session fails here before any request is sent (M4).
+    throw new LlpApiError(401, "session_expired");
+  }
+  headers.set("Authorization", `Bearer ${token}`);
 
   const response = await fetch(`/api${path}`, {
     ...options,
@@ -58,10 +105,14 @@ async function request<T>(user: User, path: string, options: NonNullable<Paramet
   });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result || typeof result !== "object" || Array.isArray(result)) {
-    const problems = result?.error === "submission_incomplete" &&
-      Array.isArray(result.missingFields) && Array.isArray(result.incompletePartners)
-      ? result as SubmissionProblems : undefined;
-    throw new LlpApiError(response.status, result?.error ?? "service_unavailable", problems);
+    const problems = result?.error === "submission_incomplete"
+      ? projectSubmissionProblems(result) : undefined;
+    throw new LlpApiError(
+      response.status,
+      typeof result?.error === "string" ? result.error : "service_unavailable",
+      problems,
+      retryAfterSeconds(response),
+    );
   }
   return result as T;
 }
@@ -75,13 +126,73 @@ export const draftIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a
 export const createDraft = (user: User, id: string) =>
   request<{ id: string }>(user, draftPath(id), { method: "PUT" });
 
-export async function getDraft(user: User, id: string) {
-  const draft = await request<Draft>(user, draftPath(id));
-  if (draft.id !== id || !Number.isSafeInteger(draft.revision) || draft.revision < 0 ||
-      typeof draft.status !== "string" || !draft.fields || !Array.isArray(draft.partners)) {
-    throw new LlpApiError(502, "service_unavailable");
+function projectFieldRecords(value: unknown): FieldRecords | undefined {
+  if (!isRecord(value) || Object.keys(value).length > 64) return undefined;
+  const fields: FieldRecords = {};
+  for (const [key, record] of Object.entries(value)) {
+    if (key.length > 64 || !isRecord(record) ||
+        !(record.value === null || boundedString(record.value, 20_000)) ||
+        !boundedString(record.source, 32) || record.source.length === 0 ||
+        !Number.isSafeInteger(record.revision) || (record.revision as number) < 0) return undefined;
+    let provenance: FieldRecord["provenance"];
+    if (record.provenance !== undefined && record.provenance !== null) {
+      if (!isRecord(record.provenance) ||
+          (record.provenance.type !== undefined && !boundedString(record.provenance.type, 32)) ||
+          (record.provenance.jobId !== undefined &&
+            !(typeof record.provenance.jobId === "string" && draftIdPattern.test(record.provenance.jobId)))) {
+        return undefined;
+      }
+      provenance = {
+        type: record.provenance.type as SlotType | undefined,
+        jobId: record.provenance.jobId as string | undefined,
+      };
+    }
+    fields[key] = {
+      value: record.value as string | null,
+      source: record.source,
+      revision: record.revision as number,
+      ...(provenance !== undefined && { provenance }),
+    };
   }
-  return draft;
+  return fields;
+}
+
+/**
+ * Bounded projection of a draft response, like projectSlotStatus: a malformed
+ * payload fails closed as service_unavailable instead of white-screening the
+ * editor on a nested access (M3). Unknown keys are dropped.
+ */
+export function projectDraft(result: unknown, id: string): Draft {
+  const fail = () => { throw new LlpApiError(502, "service_unavailable"); };
+  if (!isRecord(result) || result.id !== id ||
+      !Number.isSafeInteger(result.revision) || (result.revision as number) < 0 ||
+      !boundedString(result.status, 32) || result.status.length === 0 ||
+      !Array.isArray(result.partners) || result.partners.length > 200 ||
+      (result.submittedAt !== undefined &&
+        !(typeof result.submittedAt === "string" && Number.isFinite(Date.parse(result.submittedAt))))) {
+    return fail();
+  }
+  const fields = projectFieldRecords(result.fields);
+  if (!fields) return fail();
+  const partners: Partner[] = [];
+  const seen = new Set<string>();
+  for (const partner of result.partners) {
+    if (!isRecord(partner) || !boundedString(partner.id, 64) || partner.id.length === 0 ||
+        seen.has(partner.id) ||
+        !Number.isSafeInteger(partner.generation) || (partner.generation as number) < 0) return fail();
+    const partnerFields = projectFieldRecords(partner.fields);
+    if (!partnerFields) return fail();
+    seen.add(partner.id);
+    partners.push({ id: partner.id, generation: partner.generation as number, fields: partnerFields });
+  }
+  return {
+    id, status: result.status, revision: result.revision as number, fields, partners,
+    ...(typeof result.submittedAt === "string" && { submittedAt: result.submittedAt }),
+  };
+}
+
+export async function getDraft(user: User, id: string) {
+  return projectDraft(await request<unknown>(user, draftPath(id)), id);
 }
 
 export async function submitDraft(user: User, draft: Draft) {
@@ -98,15 +209,21 @@ export async function submitDraft(user: User, draft: Draft) {
 }
 
 export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
-  const normalize = (fields: FieldEdits) => Object.fromEntries(
-    Object.entries(fields).map(([key, value]) => [key, value.trim() || null])
+  // Drop no-op edits at the payload boundary too: restating the saved value
+  // as "manual" would downgrade its provenance (M1). New partners have no
+  // saved values, so their fields pass through untouched.
+  const normalize = (fields: FieldEdits, saved?: FieldRecords) => Object.fromEntries(
+    Object.entries(fields)
+      .map(([key, value]) => [key, (key === "panNumber" ? value.trim().toUpperCase() : value.trim()) || null] as const)
+      .filter(([key, value]) => !saved || value !== (saved[key]?.value ?? null))
   );
+  const savedPartner = (id: string) => draft.partners?.find((partner) => partner.id === id)?.fields;
   return request<{ revision: number }>(user, draftPath(draft.id), {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       revision: draft.revision,
-      fields: normalize(edits.fields),
+      fields: normalize(edits.fields, draft.fields),
       partners: edits.partners.map((partner) => partner.op === "remove"
         ? partner
         : {
@@ -114,8 +231,8 @@ export function saveDraft(user: User, draft: Draft, edits: DraftEdits) {
           op: partner.op,
           fields: normalize(partner.op === "edit" && partner.identityAcceptances
             ? Object.fromEntries(Object.entries(partner.fields)
-              .filter(([key]) => !Object.hasOwn(partner.identityAcceptances!, key)))
-            : partner.fields),
+              .filter(([key]) => !Object.prototype.hasOwnProperty.call(partner.identityAcceptances, key)))
+            : partner.fields, partner.op === "edit" ? savedPartner(partner.id) : undefined),
           ...(partner.op === "edit" && partner.identityAcceptances && {
             identityAcceptances: Object.fromEntries(
               Object.entries(partner.identityAcceptances).map(([key, { type, jobId, sequence }]) => [
@@ -160,7 +277,9 @@ function slotPath(slot: Slot) {
 }
 
 function projectSlotStatus({ sequence, status, jobId, reason, applicationRevision, candidates, decisions }: SlotResponse): SlotStatus {
-  if (!Number.isSafeInteger(sequence) || sequence < 0 || typeof status !== "string") {
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || !boundedString(status, 32) ||
+      (jobId !== undefined && !boundedString(jobId, 64)) ||
+      (reason !== undefined && !boundedString(reason, 64))) {
     throw new LlpApiError(502, "service_unavailable");
   }
   const suggestions = status === "review" && jobId && draftIdPattern.test(jobId)
@@ -175,7 +294,7 @@ function projectSlotStatus({ sequence, status, jobId, reason, applicationRevisio
     : undefined;
   return {
     sequence, status, jobId, reason,
-    applicationRevision: Number.isSafeInteger(applicationRevision) ? applicationRevision : undefined,
+    applicationRevision: Number.isSafeInteger(applicationRevision) && (applicationRevision as number) >= 0 ? applicationRevision : undefined,
     ...(suggestions && { suggestions }),
   };
 }
@@ -204,4 +323,29 @@ export async function uploadIdentity(user: User, slot: Slot, upload: PendingUplo
     throw new LlpApiError(502, "service_unavailable");
   }
   return receipt;
+}
+
+export const activeSlotStatuses = new Set(["queued", "uploaded", "processing", "awaiting-agent"]);
+
+/**
+ * Bounded slot polling (B4): keep polling while processing is active or the
+ * last check failed transiently, with backoff instead of the old success-only
+ * 10-minute window after which a transient error or slow job stranded the
+ * screen. 429 honours Retry-After (floored at 60s, capped at 5 minutes).
+ * Returns false only for a settled status with no error.
+ */
+export function slotPollIntervalMs({ status, failureCount, errorStatus, retryAfter, attempts }: {
+  status?: string;
+  failureCount: number;
+  errorStatus?: number;
+  retryAfter?: number;
+  attempts: number;
+}): number | false {
+  if (failureCount > 0) {
+    if (errorStatus === 429) return Math.min(Math.max((retryAfter ?? 60) * 1000, 60_000), 300_000);
+    if (errorStatus === 401 || errorStatus === 403 || errorStatus === 404) return false;
+    return Math.min(5_000 * 2 ** Math.min(failureCount - 1, 3), 30_000);
+  }
+  if (!status || !activeSlotStatuses.has(status)) return false;
+  return attempts < 24 ? 5_000 : attempts < 56 ? 15_000 : 30_000;
 }

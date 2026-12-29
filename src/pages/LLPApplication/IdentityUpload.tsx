@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Checkbox from "@mui/material/Checkbox";
@@ -7,27 +7,27 @@ import Stack from "@mui/material/Stack";
 import MKBox from "components/MKBox";
 import MKButton from "components/MKButton";
 import MKTypography from "components/MKTypography";
-import { getSlot, LlpApiError, llpSlotQueryKey, uploadIdentity } from "api/llpDraft";
+import { getSlot, isAuthError, LlpApiError, llpSlotQueryKey, slotPollIntervalMs, uploadIdentity } from "api/llpDraft";
 import type { PendingUpload } from "api/llpDraft";
 import type { LlpSlot } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
 
-const activeStatuses = new Set(["queued", "uploaded", "processing", "awaiting-agent"]);
 const maxSize = 4 * 1024 * 1024;
-const pollWindow = 10 * 60_000;
 const extensions: Record<string, string> = {
   pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png",
 };
 const allowedMime = new Set(Object.values(extensions));
 
 export default function IdentityUpload({
-  user, draftId, partnerId, document, readOnly,
+  user, draftId, partnerId, document, readOnly, onActivityChange,
 }: {
   user: User;
   draftId: string;
   partnerId: string;
   document: LlpSlot;
   readOnly: boolean;
+  /** Lifts in-flight/unresolved upload state to the editor registry (B2). */
+  onActivityChange: (key: string, activity: "uploading" | "unresolved" | undefined) => void;
 }) {
   const { copy } = llpFormData;
   const queryClient = useQueryClient();
@@ -35,7 +35,6 @@ export default function IdentityUpload({
   const slot = { draftId, partnerId, type };
   const queryKey = llpSlotQueryKey(user.uid, slot);
   const maskedSlot = type === "masked-aadhaar";
-  const [watchUntil, setWatchUntil] = useState(() => Date.now() + pollWindow);
   const fileInput = useRef<HTMLInputElement>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [selection, setSelection] = useState<{ file: File; mime: string }>();
@@ -49,14 +48,26 @@ export default function IdentityUpload({
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
-    refetchInterval: (query) => query.state.status === "success" &&
-      Date.now() < watchUntil &&
-      activeStatuses.has(query.state.data?.status ?? "") ? 5_000 : false,
+    // Poll while active or after a transient failure, with bounded backoff
+    // and 429/Retry-After honoured; no fixed window strands slow jobs (B4).
+    refetchInterval: (query) => slotPollIntervalMs({
+      status: query.state.data?.status,
+      failureCount: query.state.fetchFailureCount,
+      errorStatus: query.state.error instanceof LlpApiError ? query.state.error.status : undefined,
+      retryAfter: query.state.error instanceof LlpApiError
+        ? query.state.error.retryAfterSeconds : undefined,
+      attempts: query.state.dataUpdateCount + query.state.fetchFailureCount,
+    }),
   });
   const current = status.data;
   const accepted = pending?.id === current?.jobId;
   const retry = pending && !accepted && current?.sequence === pending.sequence ? pending : undefined;
   const unresolved = Boolean(pending && !accepted && (retry || !current));
+  const activityKey = `${partnerId}:${type}`;
+  useEffect(() => {
+    onActivityChange(activityKey, uploading ? "uploading" : unresolved ? "unresolved" : undefined);
+  }, [activityKey, onActivityChange, uploading, unresolved]);
+  useEffect(() => () => onActivityChange(activityKey, undefined), [activityKey, onActivityChange]);
 
   function choose(file: File | undefined) {
     setPending(undefined);
@@ -85,7 +96,6 @@ export default function IdentityUpload({
     if (!upload) return;
 
     setUploading(true);
-    setWatchUntil(Date.now() + pollWindow);
     setPending(upload);
     setSelection(undefined);
     setError("");
@@ -98,7 +108,8 @@ export default function IdentityUpload({
     } catch (failure) {
       if (failure instanceof LlpApiError && failure.status >= 400 && failure.status < 500 &&
           failure.status !== 408 && failure.status !== 429) {
-        setError(copy.uploadErrors[failure.code] ?? copy.processingFailed);
+        setError(isAuthError(failure) ? copy.sessionExpired
+          : copy.uploadErrors[failure.code] ?? copy.processingFailed);
         setPending(undefined);
         if (failure.status === 409) {
           await queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
@@ -117,9 +128,15 @@ export default function IdentityUpload({
     <MKBox sx={{ border: "1px solid", borderColor: "divider", borderRadius: 2, p: 2 }}>
       <MKTypography component="h4" variant="h6">{label}</MKTypography>
       <MKTypography variant="body2" role="status">
-        {uploading ? copy.uploading : status.isError ? copy.statusFailed :
+        {uploading ? copy.uploading :
+          status.isError && !current ? (isAuthError(status.error) ? copy.sessionExpired : copy.statusFailed) :
           current ? copy.slots[current.status] ?? copy.unknownStatus : copy.loading}
       </MKTypography>
+      {status.isError && current && (
+        <MKTypography variant="body2" color="warning" role="status">
+          {isAuthError(status.error) ? copy.sessionExpired : copy.statusStale}
+        </MKTypography>
+      )}
       {current?.status === "failed" && (
         <MKTypography variant="body2" color="error">
           {copy.uploadErrors[current.reason ?? ""] ?? copy.processingFailed}
@@ -166,7 +183,6 @@ export default function IdentityUpload({
         <MKButton color="info" type="button" variant="text"
           disabled={uploading || status.isFetching}
           onClick={() => {
-            setWatchUntil(Date.now() + pollWindow);
             void status.refetch();
           }}>
           {copy.refreshStatus}

@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import type { FormEvent } from "react";
 import type { User } from "firebase/auth";
 import { useQueryClient } from "@tanstack/react-query";
@@ -15,9 +16,14 @@ import MKInput from "components/MKInput";
 import MKTypography from "components/MKTypography";
 import type { LlpField } from "assets/data/LLPApplication/types";
 import { llpFormData } from "assets/data/LLPApplication";
-import { getDraft, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
+import { getDraft, isAuthError, LlpApiError, saveDraft, submitDraft } from "api/llpDraft";
 import type { Draft, DraftEdits, FieldEdits, FieldRecords, IdentityChoice, IdentityChoices, PartnerEdit, SubmissionProblems } from "api/llpDraft";
-import { emptyEdits, hasEdits, rebaseEdits } from "api/llpDraftEdits";
+import {
+  applyFieldEdit, emptyEdits, hasEdits, hasUnsavedWork, partnerUploadBusy,
+  restoreEdits, saveBlockedByUploads, submitBlockedByUploads,
+} from "api/llpDraftEdits";
+import type { RebaseConflict, RetainedEdits, UploadActivity } from "api/llpDraftEdits";
+import { anchorLeavesDraft, shouldBlockNavigation } from "api/llpNavigationGuard";
 import IdentityUpload from "pages/LLPApplication/IdentityUpload";
 import IdentityReview from "pages/LLPApplication/IdentityReview";
 
@@ -68,13 +74,34 @@ function Fields({ definitions, saved, edits, suggestions, disabled, onEdit, onUn
   );
 }
 
-export default function DraftEditor({ user, id, onClose, onSignOut }: {
+export default function DraftEditor({
+  user, id, retained, setRetained, onClose, onSignOut, onUnsavedChange, onLeaveApproved,
+}: {
   user: User;
   id: string;
+  /**
+   * Lifted to the parent so a hash flip away and back restores edits (B1),
+   * together with the base draft they were made against so restoring them
+   * onto a fresh revision conflict-checks instead of overwriting (B3).
+   */
+  retained: RetainedEdits;
+  setRetained: Dispatch<SetStateAction<RetainedEdits>>;
   onClose: () => void;
   onSignOut: () => void;
+  onUnsavedChange: (unsaved: boolean) => void;
+  onLeaveApproved: () => void;
 }) {
   const queryClient = useQueryClient();
+  const edits = retained.edits;
+  const setEdits = useCallback((update: SetStateAction<DraftEdits>) =>
+    setRetained((previous) => ({
+      ...previous,
+      edits: typeof update === "function"
+        ? (update as (value: DraftEdits) => DraftEdits)(previous.edits)
+        : update,
+    })), [setRetained]);
+  const retainedRef = useRef(retained);
+  retainedRef.current = retained;
   const [draft, setDraft] = useState<Draft>();
   const [step, setStep] = useState<"uploads" | "review">("uploads");
   const reviewing = step === "review";
@@ -84,41 +111,138 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   useEffect(() => {
     document.getElementById(stepHeading)?.focus({ preventScroll: true });
   }, [step, stepHeading, draft?.status]);
-  const [edits, setEdits] = useState<DraftEdits>(emptyEdits);
   const [action, setAction] = useState<"load" | "save" | "submit">();
   const [confirming, setConfirming] = useState(false);
   const [submissionProblems, setSubmissionProblems] = useState<SubmissionProblems>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
+  const [uploads, setUploads] = useState<UploadActivity>({});
+  const [conflicts, setConflicts] = useState<RebaseConflict[]>([]);
+  const [reauth, setReauth] = useState(false);
   const dirty = hasEdits(edits);
+  const unsaved = hasUnsavedWork(edits, uploads);
+  const unsavedRef = useRef(unsaved);
+  unsavedRef.current = unsaved;
+  const onActivityChange = useCallback((key: string, activity: UploadActivity[string] | undefined) => {
+    setUploads((previous) => {
+      if (previous[key] === activity) return previous;
+      const next = { ...previous };
+      if (activity) next[key] = activity;
+      else delete next[key];
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     let active = true;
+    // Base captured before the fetch: edits typed while it is in flight were
+    // still made against that base, so the restore below three-way checks
+    // the latest retained edits against it.
+    const baseAtLoad = retainedRef.current.base;
     setAction("load");
     setError("");
     getDraft(user, id).then(
-      (data) => { if (active) setDraft(data); },
+      (data) => {
+        if (!active) return;
+        if (data.status === "submitted") {
+          setDraft(data);
+          setRetained({ edits: emptyEdits(), base: data });
+          return;
+        }
+        // Close/reopen, hash flip, remount and draft switch all land here:
+        // retained edits pair with the fresh revision only through the same
+        // three-way rebase reload() runs, conflicts surfaced and dropped
+        // from the saveable set (B3).
+        const restored = restoreEdits(data, {
+          edits: retainedRef.current.edits, base: baseAtLoad,
+        });
+        setDraft(data);
+        setRetained({ edits: restored.edits, base: data });
+        if (restored.conflicts.length) {
+          setConflicts((previous) => [...previous, ...restored.conflicts.filter(
+            (conflict) => !previous.some(
+              (seen) => JSON.stringify(seen) === JSON.stringify(conflict)))]);
+        }
+        if (restored.unavailable) setError(copy.unavailablePartner);
+        else if (restored.reviewAgain) setMessage(copy.reviewAgain);
+      },
       (failure) => {
-        if (active) setError(failure instanceof LlpApiError && failure.status === 404
+        if (!active) return;
+        if (isAuthError(failure)) { setReauth(true); setError(copy.sessionExpired); }
+        else setError(failure instanceof LlpApiError && failure.status === 404
           ? copy.denied : copy.loadFailed);
       },
     ).finally(() => { if (active) setAction(undefined); });
     return () => { active = false; };
-  }, [id, user]);
+  }, [id, setRetained, user]);
 
+  // One unsaved-work predicate guards tab close, in-app links, Back and the
+  // close/sign-out buttons (B1). A sentinel history entry with the same URL
+  // lets Back ask before the router unmounts the editor.
+  const sentinelRef = useRef(false);
+  const suppressPopRef = useRef(false);
   useEffect(() => {
-    if (!dirty) return undefined;
+    onUnsavedChange(unsaved);
+    return () => onUnsavedChange(false);
+  }, [onUnsavedChange, unsaved]);
+  useEffect(() => {
+    if (!unsaved) return undefined;
     function beforeUnload(event: BeforeUnloadEvent) {
       event.preventDefault();
       event.returnValue = "";
     }
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [dirty]);
+  }, [unsaved]);
+  useEffect(() => {
+    if (unsaved && !sentinelRef.current) {
+      window.history.pushState({ llpUnsavedGuard: id }, "", window.location.href);
+      sentinelRef.current = true;
+    } else if (!unsaved && sentinelRef.current) {
+      sentinelRef.current = false;
+      suppressPopRef.current = true;
+      window.history.back();
+    }
+  }, [id, unsaved]);
+  useEffect(() => {
+    function onPopState() {
+      if (suppressPopRef.current) { suppressPopRef.current = false; return; }
+      if (!sentinelRef.current) return;
+      if (!unsavedRef.current) { sentinelRef.current = false; return; }
+      if (window.confirm(copy.leaveDraft)) {
+        sentinelRef.current = false;
+        onLeaveApproved();
+        window.history.back();
+      } else {
+        window.history.pushState({ llpUnsavedGuard: id }, "", window.location.href);
+      }
+    }
+    function onClick(event: MouseEvent) {
+      if (event.defaultPrevented || event.button !== 0 ||
+          event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const leaves = anchorLeavesDraft(window.location.href, {
+        href: anchor.href, target: anchor.target, download: anchor.hasAttribute("download"),
+      });
+      if (!shouldBlockNavigation(unsavedRef.current, leaves)) return;
+      if (window.confirm(copy.leaveDraft)) onLeaveApproved();
+      else { event.preventDefault(); event.stopPropagation(); }
+    }
+    window.addEventListener("popstate", onPopState);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [id, onLeaveApproved]);
 
   function leave(callback: () => void) {
-    if (!dirty || window.confirm(copy.leaveDraft)) callback();
+    if (!unsaved || window.confirm(copy.leaveDraft)) {
+      onLeaveApproved();
+      callback();
+    }
   }
 
   async function reload() {
@@ -126,17 +250,22 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     setMessage("");
     setError("");
     setSubmissionProblems(undefined);
+    setConflicts([]);
     try {
       const latest = await getDraft(user, id);
       if (latest.status === "submitted") {
         setDraft(latest);
-        setEdits(emptyEdits());
+        setRetained({ edits: emptyEdits(), base: latest });
         setNeedsReload(false);
         return;
       }
-      const rebased = rebaseEdits(latest, edits);
+      // Fall back to the retained base when the current draft was cleared
+      // (denied load): rebasing without a base would pair stale edits with
+      // the fresh revision unchecked.
+      const rebased = restoreEdits(latest, { edits, base: draft ?? retained.base });
       setDraft(latest);
-      setEdits(rebased.edits);
+      setRetained({ edits: rebased.edits, base: latest });
+      setConflicts(rebased.conflicts);
       setError(rebased.unavailable ? copy.unavailablePartner : "");
       await queryClient.invalidateQueries({ queryKey: ["llp-slot", user.uid, id] });
       setNeedsReload(false);
@@ -144,7 +273,8 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     } catch (failure) {
       const denied = failure instanceof LlpApiError && failure.status === 404;
       if (denied) setDraft(undefined);
-      setError(denied ? copy.denied : copy.loadFailed);
+      if (isAuthError(failure)) { setReauth(true); setError(copy.sessionExpired); }
+      else setError(denied ? copy.denied : copy.loadFailed);
     } finally {
       setAction(undefined);
     }
@@ -153,6 +283,7 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!draft || draft.status !== "draft" || action || !dirty || needsReload) return;
+    if (saveBlockedByUploads(edits, uploads)) { setError(copy.uploadBlocksSave); return; }
     if (edits.partners.length > 50) {
       setError(copy.patchTooLarge);
       return;
@@ -174,14 +305,21 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     try {
       await saveDraft(user, draft, edits);
       saved = true;
-      setDraft(await getDraft(user, id));
-      setEdits(emptyEdits());
+      const fresh = await getDraft(user, id);
+      setDraft(fresh);
+      setRetained({ edits: emptyEdits(), base: fresh });
+      setConflicts([]);
       setMessage(copy.saved);
     } catch (failure) {
       const code = failure instanceof LlpApiError ? failure.code : "";
       const rejected = code === "invalid_draft_patch" || code === "draft_patch_too_large";
       const missing = failure instanceof LlpApiError && failure.status === 404;
       if (saved && missing) setDraft(undefined);
+      if (isAuthError(failure)) {
+        setReauth(true);
+        setError(copy.sessionExpired);
+        return;
+      }
       setNeedsReload(!rejected);
       setError(
         code === "draft_patch_too_large" ? copy.patchTooLarge :
@@ -197,17 +335,24 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   async function submit() {
     setConfirming(false);
     if (!draft || draft.status !== "draft" || action || dirty || needsReload) return;
+    if (submitBlockedByUploads(uploads)) { setError(copy.uploadBlocksSubmit); return; }
     setAction("submit");
     setMessage("");
     setError("");
     setSubmissionProblems(undefined);
     try {
       const receipt = await submitDraft(user, draft);
-      setDraft({ ...draft, ...receipt });
+      const submitted = { ...draft, ...receipt };
+      setDraft(submitted);
+      setRetained({ edits: emptyEdits(), base: submitted });
     } catch (failure) {
       const apiError = failure instanceof LlpApiError ? failure : undefined;
-      if (apiError?.code === "submission_incomplete") {
-        setSubmissionProblems(apiError.submissionProblems);
+      if (isAuthError(failure)) {
+        setReauth(true);
+        setError(copy.sessionExpired);
+      } else if (apiError?.code === "submission_incomplete") {
+        setSubmissionProblems(apiError.submissionProblems ??
+          { missingFields: [], incompletePartners: [], needsDesignatedPartners: false });
         setError(copy.submission.incomplete);
       } else if (apiError?.code === "submission_too_large") {
         setError(copy.submission.tooLarge);
@@ -236,12 +381,21 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
   }
 
   const controls = (
-    <Stack direction="row" flexWrap="wrap" gap={1}>
-      <MKButton type="button" color="info" variant="text" disabled={Boolean(action)}
-        onClick={() => leave(onClose)}>{copy.close}</MKButton>
-      <MKButton type="button" color="info" variant="text" disabled={Boolean(action)}
-        onClick={() => leave(onSignOut)}>{copy.signOut}</MKButton>
-    </Stack>
+    <>
+      <Stack direction="row" flexWrap="wrap" gap={1}>
+        <MKButton type="button" color="info" variant="text" disabled={Boolean(action)}
+          onClick={() => leave(onClose)}>{copy.close}</MKButton>
+        <MKButton type="button" color="info" variant="text" disabled={Boolean(action)}
+          onClick={() => leave(onSignOut)}>{copy.signOut}</MKButton>
+      </Stack>
+      {reauth && (
+        <Stack direction="row" flexWrap="wrap" gap={1} alignItems="center">
+          <MKTypography color="error" variant="body2" role="alert">{copy.sessionExpired}</MKTypography>
+          <MKButton type="button" color="info" variant="outlined"
+            onClick={() => leave(onSignOut)}>{copy.signInAgain}</MKButton>
+        </Stack>
+      )}
+    </>
   );
 
   if (!draft) return (
@@ -283,8 +437,15 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
     const index = partners.findIndex((partner) => partner.id === id);
     const labels = partnerFields.filter(({ key }) => missingFields.includes(key)).map(({ label }) => label);
     if (missingFields.includes("role")) labels.unshift(copy.role);
-    return index < 0 ? [] : [{ id, label: `${copy.partner(index)} — ${labels.join(", ")}` }];
+    return index < 0 ? [] : [{ id, label: `${copy.partner(index)} — ${labels.join(", ") || copy.submission.unknownProblems}` }];
   });
+  const unknownProblems = Boolean(submissionProblems) && (
+    submissionProblems!.missingFields.some((key) => !businessFields.some((field) => field.key === key)) ||
+    submissionProblems!.incompletePartners.some(({ id, missingFields }) =>
+      !partners.some((partner) => partner.id === id) ||
+      missingFields.some((key) => key !== "role" && !partnerFields.some((field) => field.key === key))) ||
+    (!submissionProblems!.needsDesignatedPartners && !missingBusiness.length && !incompletePartners?.length)
+  );
 
   function canUpload(partner: { id: string; fields: FieldRecords }) {
     const change = pending.get(partner.id);
@@ -308,7 +469,9 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
           <MKTypography component="h2" variant="h4" mb={1}>{copy.business}</MKTypography>
           <Fields definitions={businessFields} saved={draft.fields} edits={edits.fields} disabled={disabled}
             onEdit={(key, value) => {
-              setEdits((previous) => ({ ...previous, fields: { ...previous.fields, [key]: value } }));
+              setEdits((previous) => ({
+                ...previous, fields: applyFieldEdit(previous.fields, draft.fields, key, value),
+              }));
               setMessage("");
             }} />
         </MKBox>
@@ -327,14 +490,15 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
               const role = values.role ?? partner.fields.role?.value ?? "";
               const hasSlots = canUpload(partner);
               function update(key: string, value: string) {
-                const fields = { ...values, [key]: value };
                 if (change?.op === "add") {
-                  setPartner({ id: partner.id, op: "add", fields });
+                  setPartner({ id: partner.id, op: "add", fields: { ...values, [key]: value } });
                   return;
                 }
+                const fields = applyFieldEdit(values, partner.fields, key, value);
                 const next = key === "role" && value !== "designatedPartner" ? {} : { ...choices };
                 delete next[key];
-                setPartner({ id: partner.id, op: "edit", fields, identityAcceptances: next });
+                if (!Object.keys(fields).length && !Object.keys(next).length) clearPartner(partner.id);
+                else setPartner({ id: partner.id, op: "edit", fields, identityAcceptances: next });
               }
 
               function selectSuggestion(key: string, choice: IdentityChoice) {
@@ -355,7 +519,9 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                   <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
                     <MKTypography component="h3" variant="h5">{copy.partner(index)}</MKTypography>
                     {!reviewing && (
-                      <MKButton type="button" variant="text" color="error" disabled={disabled}
+                      <MKButton type="button" variant="text" color="error"
+                        disabled={disabled || partnerUploadBusy(uploads, partner.id)}
+                        title={partnerUploadBusy(uploads, partner.id) ? copy.uploadBlocksRemove : undefined}
                         onClick={() => change?.op === "add" ? clearPartner(partner.id) : setPartner({ id: partner.id, op: "remove" })}>
                         {copy.remove}
                       </MKButton>
@@ -366,7 +532,8 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                       sx={{ mb: 2, "& .MuiSelect-select": { minHeight: 52 } }}
                       label={copy.role} value={role}
                       InputLabelProps={{ shrink: true }}
-                      disabled={disabled} onChange={(event) => update("role", event.target.value)}>
+                      disabled={disabled || partnerUploadBusy(uploads, partner.id)}
+                      onChange={(event) => update("role", event.target.value)}>
                       <MenuItem value="">{copy.noRole}</MenuItem>
                       <MenuItem value="partner">{copy.roles.partner}</MenuItem>
                       <MenuItem value="designatedPartner">{copy.roles.designatedPartner}</MenuItem>
@@ -381,7 +548,8 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                           {identitySlots.map((slot) => (
                             <Grid item xs={12} sm={6} key={slot.type}>
                               <IdentityUpload user={user} draftId={id} partnerId={partner.id}
-                                document={slot} readOnly={readOnly} />
+                                document={slot} readOnly={readOnly}
+                                onActivityChange={onActivityChange} />
                             </Grid>
                           ))}
                         </Grid>
@@ -407,6 +575,28 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
         </MKBox>
         <MKBox sx={{ borderTop: "1px solid", borderColor: "divider", pt: 2 }}>
           {error && <MKTypography color="error" variant="body2" role="alert">{error}</MKTypography>}
+          {conflicts.length > 0 && (
+            <MKBox role="alert">
+              <MKTypography color="warning" variant="body2">{copy.conflictHeading}</MKTypography>
+              <MKBox component="ul" sx={{ pl: 3, mt: 0 }}>
+                {conflicts.map((conflict, index) => {
+                  const partnerIndex = conflict.partnerId
+                    ? partners.findIndex((partner) => partner.id === conflict.partnerId) : -1;
+                  const label = conflict.kind === "remove"
+                    ? copy.partner(Math.max(partnerIndex, 0))
+                    : `${partnerIndex >= 0 ? `${copy.partner(partnerIndex)} — ` : ""}${
+                        (partnerIndex >= 0 ? partnerFields : businessFields)
+                          .find((field) => field.key === conflict.key)?.label ?? conflict.key}`;
+                  return (
+                    <MKTypography component="li" variant="body2" key={index}>
+                      {conflict.kind === "remove" ? copy.conflictRemove(label)
+                        : copy.conflictField(label, conflict.pendingValue, conflict.savedValue)}
+                    </MKTypography>
+                  );
+                })}
+              </MKBox>
+            </MKBox>
+          )}
           {submissionProblems && (
             <MKBox component="ul" sx={{ pl: 3, mt: 0 }}>
               {submissionProblems.needsDesignatedPartners && (
@@ -418,11 +608,14 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
               {incompletePartners?.map(({ id, label }) => (
                 <MKTypography component="li" variant="body2" key={id}>{label}</MKTypography>
               ))}
+              {unknownProblems && (
+                <MKTypography component="li" variant="body2">{copy.submission.unknownProblems}</MKTypography>
+              )}
             </MKBox>
           )}
           <MKTypography variant="body2" role="status" mb={1}>
             {readOnly ? copy.closed : action === "load" ? copy.loading : action === "submit" ? copy.submission.submitting :
-              message || (dirty ? copy.unsaved : "")}
+              message || (unsaved ? copy.unsaved : "")}
           </MKTypography>
           <Stack direction="row" flexWrap="wrap" gap={1}>
             <MKButton type="button" color="info" variant={reviewing ? "outlined" : "contained"}
@@ -432,7 +625,9 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
               }}>
               {reviewing ? copy.backToUploads : copy.nextToReview}
             </MKButton>
-            <MKButton type="submit" color="info" disabled={disabled || !dirty || needsReload}>
+            <MKButton type="submit" color="info"
+              disabled={disabled || !dirty || needsReload || saveBlockedByUploads(edits, uploads)}
+              title={saveBlockedByUploads(edits, uploads) ? copy.uploadBlocksSave : undefined}>
               {action === "save" ? copy.saving : copy.save}
             </MKButton>
             <MKButton type="button" color="info" variant="outlined" disabled={Boolean(action)} onClick={reload}>
@@ -450,7 +645,13 @@ export default function DraftEditor({ user, id, onClose, onSignOut }: {
                 <MKTypography component="li" variant="body2" key={item}>{item}</MKTypography>
               ))}
             </MKBox>
-            <MKButton type="button" color="info" disabled={disabled || dirty || needsReload}
+            {submitBlockedByUploads(uploads) && (
+              <MKTypography variant="body2" color="warning" role="status" mb={1}>
+                {copy.uploadBlocksSubmit}
+              </MKTypography>
+            )}
+            <MKButton type="button" color="info"
+              disabled={disabled || dirty || needsReload || submitBlockedByUploads(uploads)}
               onClick={() => setConfirming(true)}>
               {copy.submission.submit}
             </MKButton>

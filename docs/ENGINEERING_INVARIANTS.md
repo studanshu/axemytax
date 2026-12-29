@@ -577,3 +577,45 @@ repo enforces them today. Source: `docs/intelligent-application-engine/phase-0-a
   application reference and submission time. The form labels the
   outstanding CA-dependent items before submission. Browser and staging
   behavior are UNVERIFIED until Phase 8.
+
+## Phases 1–7 independent review fixes (frontend)
+
+- One unsaved-work predicate (pending edits or in-flight/unresolved
+  uploads) guards tab close, in-app anchor navigation, Back (sentinel
+  history entry) and manual hash changes; edits are lifted above the
+  editor keyed by draft so a guarded hash flip restores them. Enforced by
+  `DraftEditor.tsx`, `index.tsx` and `src/api/llpNavigationGuard.ts`.
+  Browser behavior UNVERIFIED until exercised in a live session.
+- Upload activity is registered in the editor, not only in the slot
+  component: submission and partner removal/role change are blocked while
+  that partner's upload is unresolved; saving is blocked while any upload
+  is actively sending or while removing a partner with an unresolved
+  upload. Enforced by `llpDraftEdits.ts` predicates and `DraftEditor.tsx`.
+- Every pairing of retained/pending edits with a (re)loaded revision is
+  three-way against the base draft the edits were made against — reload,
+  close/reopen, hash flip away/back, remount, and draft switch alike.
+  Retained edits and their base travel as one record (`RetainedEdits`)
+  above the editor; same-field divergence and remove-vs-edit are explicit
+  conflicts, dropped from saveable edits and shown with both values, never
+  silent overwrites. A missing base fails closed (conflicts, not a blind
+  rebase). Retained state dies with the account, so sign-out/in and account
+  switch cannot resurrect it. Enforced by `restoreEdits`/`rebaseEdits` in
+  `llpDraftEdits.ts`, `DraftEditor.tsx` (initial load and reload), and
+  `index.tsx` (retained map keyed by draft, `Drafts` keyed by uid).
+  Verified by the B3 close/reopen + sibling-path tests in
+  `tests/llp-review-fixes.test.mjs`; live browser behavior UNVERIFIED.
+- Slot polling continues while processing is active or the last check
+  failed transiently, with bounded backoff; 429 honours Retry-After;
+  401/403/404 stop polling. The review step polls and offers refresh like
+  uploads. Enforced by `slotPollIntervalMs` in `llpDraft.ts`.
+- A manual edit restating the saved value is dropped at edit time, on
+  rebase and in the save payload, whatever the saved source, so confirmed
+  provenance is never downgraded by a no-op. Enforced by
+  `applyFieldEdit`/`remainingFields`/`saveDraft`.
+- Draft and submission-problem responses are bounded projections; malformed
+  payloads fail closed and unknown submission problems are surfaced, with
+  an error boundary instead of a white screen. Enforced by `projectDraft`
+  and `projectSubmissionProblems` in `llpDraft.ts` and `index.tsx`.
+- 401/403 and ID-token failure map to re-sign-in; the pending-draft
+  localStorage marker is cleared on sign-out and on auth loss. Enforced by
+  `isAuthError`/`request` in `llpDraft.ts` and `index.tsx`.
